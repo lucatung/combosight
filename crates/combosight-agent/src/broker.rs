@@ -123,8 +123,8 @@ impl fmt::Display for RequestKey {
 /// A structured failure or rejection supplied by the host.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HostError {
-    /// A short machine-readable code. Reports with a blank code are refused.
-    pub code: String,
+    /// A short machine-readable kind. Reports with a blank kind are refused.
+    pub kind: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<Json>,
@@ -132,9 +132,9 @@ pub struct HostError {
 
 impl HostError {
     /// Creates an error without `details`.
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            code: code.into(),
+            kind: kind.into(),
             message: message.into(),
             details: None,
         }
@@ -1078,10 +1078,10 @@ fn validate_report(report: &HostReport) -> Result<(), ReportError> {
             }
         }
         HostReport::Rejected(error) | HostReport::Failed(error)
-            if error.code.trim().is_empty() || json_size(&json!(error)) > MAX_HOST_TEXT_BYTES =>
+            if error.kind.trim().is_empty() || json_size(&json!(error)) > MAX_HOST_TEXT_BYTES =>
         {
             return Err(ReportError::InvalidReport(
-                "errors need a code and must fit in 16 KiB serialized".into(),
+                "errors need a kind and must fit in 16 KiB serialized".into(),
             ));
         }
         HostReport::Accepted {
@@ -1329,7 +1329,7 @@ mod tests {
                 fraction: None,
                 message: Some("x".repeat(MAX_PROGRESS_BYTES)),
             }),
-            HostReport::Failed(HostError::new(" ", "missing code")),
+            HostReport::Failed(HostError::new(" ", "missing kind")),
             HostReport::Rejected(HostError::new("locked", "x".repeat(MAX_HOST_TEXT_BYTES))),
             HostReport::Accepted {
                 host_operation_id: Some(" ".into()),
@@ -1364,7 +1364,7 @@ mod tests {
         assert!(matches!(error, ReportError::InvalidOutput(_)));
         let record = handle.settled();
         assert_eq!(record.status, RequestStatus::Failed);
-        assert_eq!(record.error.unwrap().code, "protocol_error");
+        assert_eq!(record.error.unwrap().kind, "protocol_error");
         assert_eq!(record.output, None);
     }
 
@@ -1380,7 +1380,7 @@ mod tests {
             .unwrap();
         let record = handle.settled();
         assert_eq!(record.status, RequestStatus::Rejected);
-        assert_eq!(record.error.unwrap().code, "not_found");
+        assert_eq!(record.error.unwrap().kind, "not_found");
     }
 
     #[test]

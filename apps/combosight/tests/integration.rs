@@ -320,12 +320,12 @@ async fn rejections_reach_the_model_with_a_code_and_a_reason() {
 
     let cycle = fixture.tool_result(1);
     assert_eq!(cycle["status"], json!("rejected"));
-    assert_eq!(cycle["error"]["code"], json!("not_applicable"));
+    assert_eq!(cycle["error"]["kind"], json!("not_applicable"));
     let missing = fixture.tool_result(2);
-    assert_eq!(missing["error"]["code"], json!("not_found"));
+    assert_eq!(missing["error"]["kind"], json!("not_found"));
     assert!(missing["error"]["message"].as_str().unwrap().contains('9'));
     let range = fixture.tool_result(3);
-    assert_eq!(range["error"]["code"], json!("invalid_input"));
+    assert_eq!(range["error"]["kind"], json!("invalid_input"));
     assert_eq!(fixture.bench.workflow().edges().count(), 0);
     assert_eq!(
         fixture
@@ -355,7 +355,7 @@ async fn a_parameter_needs_exactly_one_value() {
 
     let result = fixture.tool_result(1);
     assert_eq!(result["status"], json!("rejected"));
-    assert_eq!(result["error"]["code"], json!("invalid_input"));
+    assert_eq!(result["error"]["kind"], json!("invalid_input"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -370,7 +370,7 @@ async fn running_an_empty_workflow_is_rejected() {
 
     let result = fixture.tool_result(0);
     assert_eq!(result["status"], json!("rejected"));
-    assert_eq!(result["error"]["code"], json!("not_applicable"));
+    assert_eq!(result["error"]["kind"], json!("not_applicable"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -389,7 +389,7 @@ async fn a_run_while_live_is_rejected_and_failed_nodes_are_reported() {
     fixture.bench.stop_live();
 
     let live = fixture.tool_result(0);
-    assert_eq!(live["error"]["code"], json!("not_applicable"));
+    assert_eq!(live["error"]["kind"], json!("not_applicable"));
     assert!(live["error"]["message"].as_str().unwrap().contains("live"));
 
     // A failed node does not hide the failure: the run completes and reports the node.
@@ -427,7 +427,7 @@ async fn a_proposal_outside_the_schema_is_never_applied() {
 
     assert!(fixture.bench.workflow().is_empty());
     assert_eq!(
-        fixture.tool_result(0)["error"]["code"],
+        fixture.tool_result(0)["error"]["kind"],
         json!("invalid_arguments")
     );
     let actions = &fixture.conversation().turns[0].messages[1].actions;
@@ -520,7 +520,7 @@ async fn an_agent_builds_and_runs_a_3d_plane_inspection_workflow() {
 
     let bad_connect = fixture.tool_result(9);
     assert_eq!(bad_connect["status"], json!("rejected"));
-    assert_eq!(bad_connect["error"]["code"], json!("invalid_input"));
+    assert_eq!(bad_connect["error"]["kind"], json!("invalid_input"));
 
     let run = fixture.tool_result(10);
     assert_eq!(run["status"], json!("completed"));

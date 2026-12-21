@@ -27,7 +27,7 @@ use crate::broker::{
 use crate::cancellation::{Cancellation, WaitCancelled};
 use crate::capability::{Catalogue, SharedCatalogue};
 use crate::model::{
-    GenerationSettings, InputItem, ModelError, ModelErrorClass, ModelEvent, ModelProvider,
+    GenerationSettings, InputItem, ModelError, ModelErrorKind, ModelEvent, ModelProvider,
     ModelRequest, ModelResponse, ToolCall, ToolDefinition, Usage,
 };
 use crate::queue::{HostEvent, HostEventQueue};
@@ -110,8 +110,8 @@ pub struct TurnRequest {
 /// Where a turn is in its lifecycle: what a running turn is doing, or how it ended.
 ///
 /// A turn starts in `Thinking` and moves through the running statuses until one final status is
-/// set, which never changes. The final status follows from the [`AgentError`] code that stopped
-/// the turn: `cancelled`, `turn_timeout`, and the budget codes map to their own variants and every
+/// set, which never changes. The final status follows from the [`AgentError`] kind that stopped
+/// the turn: `cancelled`, `turn_timeout`, and `budget` map to their own variants and every
 /// other error is `Failed`. A per-call `request_timeout` is therefore `Failed`, not `TimedOut`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -239,21 +239,21 @@ impl Conversation {
 
 /// A structured error that ended a turn or an action.
 ///
-/// `code` is a stable snake_case identifier meant for programmatic checks (for example
+/// `kind` is a stable snake_case identifier meant for programmatic checks (for example
 /// `cancelled`, `turn_timeout`, `request_timeout`, `budget`, `invalid_response`,
 /// `host_timeout`, `session_history`); `message` is for people.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentError {
-    pub code: String,
+    pub kind: String,
     pub message: String,
     /// Extra structured context, such as the serialized model error for provider failures.
     pub details: Option<Json>,
 }
 
 impl AgentError {
-    fn new(code: &str, message: impl Into<String>) -> Self {
+    fn new(kind: &str, message: impl Into<String>) -> Self {
         Self {
-            code: code.into(),
+            kind: kind.into(),
             message: message.into(),
             details: None,
         }
@@ -262,7 +262,7 @@ impl AgentError {
 
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.code, self.message)
+        write!(f, "{}: {}", self.kind, self.message)
     }
 }
 
@@ -297,13 +297,13 @@ fn request_result(record: &RequestRecord) -> Json {
         RequestStatus::Completed => result["output"] = json!(record.output),
         RequestStatus::TimedOut => {
             result["error"] = json!({
-                "code": "timed_out",
+                "kind": "timed_out",
                 "message": "the host did not settle the request before its deadline; its effect is unknown"
             });
         }
         RequestStatus::Cancelled => {
             result["error"] =
-                json!({"code": "cancelled", "message": "the host cancelled the request"});
+                json!({"kind": "cancelled", "message": "the host cancelled the request"});
         }
         _ => {
             // Rejected, failed, and indeterminate requests usually carry the host's error; fall
@@ -1098,7 +1098,7 @@ impl TurnRunner {
         self.record.error = result.as_ref().err().cloned();
         self.record.status = match &result {
             Ok(_) => TurnStatus::Succeeded,
-            Err(error) => match error.code.as_str() {
+            Err(error) => match error.kind.as_str() {
                 "cancelled" => TurnStatus::Cancelled,
                 "turn_timeout" => TurnStatus::TimedOut,
                 "budget" => TurnStatus::BudgetExceeded,
@@ -1131,7 +1131,7 @@ impl TurnRunner {
         }
         let output = json!({
             "error": {
-                "code": "cancelled",
+                "kind": "cancelled",
                 "message": "turn ended before this tool call completed"
             }
         });
@@ -1232,7 +1232,7 @@ impl TurnRunner {
                 Ok(response) => response,
                 // A malformed response is the only model failure the model can fix: keep what was
                 // streamed, spend a repair, and tell the model what was wrong.
-                Err(error) if error.code == "invalid_response" => {
+                Err(error) if error.kind == "invalid_response" => {
                     self.repair(error.clone())?;
                     self.push_transcript_item(InputItem::user(format!(
                         "Repair the malformed response: {error}"
@@ -1302,7 +1302,7 @@ impl TurnRunner {
                     // These errors end the turn: the user or runtime stopped it. Every other
                     // action error goes back to the model as the tool result so it can correct
                     // itself.
-                    Err(error) if matches!(error.code.as_str(), "cancelled" | "turn_timeout") => {
+                    Err(error) if matches!(error.kind.as_str(), "cancelled" | "turn_timeout") => {
                         self.update_action("cancelled", Some(json!({"error": error})));
                         return Err(error);
                     }
@@ -1587,12 +1587,13 @@ impl TurnRunner {
                     return result;
                 }
                 Err(error) => {
-                    let retryable = error
-                        .details
-                        .as_ref()
-                        .and_then(|details| details.get("retryable"))
-                        .and_then(Json::as_bool)
-                        .unwrap_or(false);
+                    let retryable = error.kind == "model"
+                        && error
+                            .details
+                            .as_ref()
+                            .and_then(|details| details.get("kind"))
+                            .and_then(|kind| ModelErrorKind::deserialize(kind).ok())
+                            .is_some_and(ModelErrorKind::is_retryable);
                     let nothing_streamed = self.record.messages.last().is_some_and(|message| {
                         message.text.is_empty() && message.reasoning.is_empty()
                     });
@@ -1638,7 +1639,7 @@ impl TurnRunner {
 
     /// Reads the provider's stream until its final response, forwarding deltas as they arrive.
     ///
-    /// Fails with `cancelled`, a timeout code, the provider's own error, or `invalid_response`
+    /// Fails with `cancelled`, a timeout kind, the provider's own error, or `invalid_response`
     /// (stream ended early, or tool call IDs missing or duplicated).
     async fn receive(
         &mut self,
@@ -1855,23 +1856,23 @@ fn parse_args<T: serde::de::DeserializeOwned>(value: &Json) -> Result<T, AgentEr
         .map_err(|error| AgentError::new("invalid_arguments", error.to_string()))
 }
 
-/// Maps broker failures to error codes. The code decides what the turn does next: `cancelled`
+/// Maps broker failures to error kinds. The kind decides what the turn does next: `cancelled`
 /// ends it, while the others are returned to the model as action errors.
 fn publish_error(error: PublishError) -> AgentError {
-    let code = match &error {
+    let kind = match &error {
         PublishError::Invalid(_) => "invalid_arguments",
         PublishError::Closed | PublishError::Cancelled => "cancelled",
         PublishError::TimedOut => "host_timeout",
         _ => "host_unavailable",
     };
-    AgentError::new(code, error.to_string())
+    AgentError::new(kind, error.to_string())
 }
 
 /// Only a malformed response (`invalid_response`) is repairable. Every other failure is `model`
 /// and ends the turn.
 fn model_error(error: ModelError) -> AgentError {
     AgentError {
-        code: if error.class == ModelErrorClass::InvalidResponse {
+        kind: if error.kind == ModelErrorKind::InvalidResponse {
             "invalid_response"
         } else {
             "model"
@@ -1949,7 +1950,7 @@ mod tests {
         let (mut items, active_start) = sample_transcript();
         let err =
             apply_manage_context(&mut items, active_start, "compact", Some("   ")).unwrap_err();
-        assert_eq!(err.code, "invalid_arguments");
+        assert_eq!(err.kind, "invalid_arguments");
     }
 
     #[test]

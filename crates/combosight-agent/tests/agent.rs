@@ -9,7 +9,7 @@ use combosight_agent::agent::{SessionConfig, ToolCatalogue, TurnHandle, TurnOutc
 use combosight_agent::broker::{HostError, HostReport, ReportError, RequestKey, RequestStatus};
 use combosight_agent::cancellation::Cancellation;
 use combosight_agent::model::{
-    InputItem, ModelError, ModelErrorClass, ModelEvent, ModelProvider, ModelRequest, ModelResponse,
+    InputItem, ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest, ModelResponse,
     ModelStream, ProviderStatus, Script, ScriptedProvider, ToolCall, Usage,
 };
 use combosight_agent::queue::HostEvent;
@@ -282,7 +282,7 @@ fn invalid_proposals_are_repaired_without_reaching_the_host() {
     assert_eq!(outcome.repairs, 2);
     assert_eq!(host.count(), 0);
     let result = last_tool_result(&provider.requests().unwrap()[1]);
-    assert_eq!(result["error"]["code"], "invalid_arguments");
+    assert_eq!(result["error"]["kind"], "invalid_arguments");
     let conversation = runtime.conversation(&session_id).unwrap();
     assert!(
         conversation.turns[0]
@@ -307,7 +307,7 @@ fn host_rejections_reach_the_model_as_repairable_outcomes() {
     assert_eq!(host.count(), 1);
     let result = last_tool_result(&provider.requests().unwrap()[1]);
     assert_eq!(result["status"], "rejected");
-    assert_eq!(result["error"]["code"], "not_applicable");
+    assert_eq!(result["error"]["kind"], "not_applicable");
     assert!(matches!(
         runtime.report(
             &RequestKey::new(&session_id, "request_1"),
@@ -339,7 +339,7 @@ fn host_failures_reach_the_model_as_failed_results() {
 
     let result = last_tool_result(&provider.requests().unwrap()[1]);
     assert_eq!(result["status"], "failed");
-    assert_eq!(result["error"]["code"], "disk_full");
+    assert_eq!(result["error"]["kind"], "disk_full");
 }
 
 #[test]
@@ -348,9 +348,8 @@ fn invalid_provider_responses_are_repaired_and_text_is_streamed() {
     let provider = Arc::new(ScriptedProvider::new([
         Script {
             events: vec![Err(ModelError::new(
-                ModelErrorClass::InvalidResponse,
+                ModelErrorKind::InvalidResponse,
                 "incomplete tool-call arguments",
-                false,
             ))],
             delay: Duration::ZERO,
         },
@@ -468,7 +467,7 @@ fn model_request_and_total_turn_timeouts_are_distinct() {
             }
         );
         assert_eq!(
-            outcome.error.as_ref().unwrap().code,
+            outcome.error.as_ref().unwrap().kind,
             if total {
                 "turn_timeout"
             } else {
@@ -606,7 +605,7 @@ fn a_host_request_timeout_reaches_the_model_as_timed_out() {
     assert_eq!(outcome.status, TurnStatus::Succeeded);
     let result = last_tool_result(&provider.requests().unwrap()[1]);
     assert_eq!(result["status"], "timed_out");
-    assert_eq!(result["error"]["code"], "timed_out");
+    assert_eq!(result["error"]["kind"], "timed_out");
 }
 
 #[test]
@@ -815,11 +814,7 @@ fn provider_failures_are_classified_and_retried_up_to_limit() {
     let (runtime, _) = app();
     let provider = Arc::new(ScriptedProvider::new([
         Script {
-            events: vec![Err(ModelError::new(
-                ModelErrorClass::RateLimit,
-                "slow down",
-                true,
-            ))],
+            events: vec![Err(ModelError::new(ModelErrorKind::RateLimit, "slow down"))],
             delay: Duration::ZERO,
         },
         reply("recovered after retry"),
@@ -835,11 +830,7 @@ fn provider_failures_are_classified_and_retried_up_to_limit() {
     // With retries disabled, the first retryable error fails immediately.
     let provider_no_retry = Arc::new(ScriptedProvider::new([
         Script {
-            events: vec![Err(ModelError::new(
-                ModelErrorClass::RateLimit,
-                "slow down",
-                true,
-            ))],
+            events: vec![Err(ModelError::new(ModelErrorKind::RateLimit, "slow down"))],
             delay: Duration::ZERO,
         },
         reply("must not retry"),
@@ -850,8 +841,8 @@ fn provider_failures_are_classified_and_retried_up_to_limit() {
     let outcome = run_turn(&runtime, &no_retry_session, "fail");
     assert_eq!(outcome.status, TurnStatus::Failed);
     assert_eq!(
-        outcome.error.as_ref().unwrap().details.as_ref().unwrap()["retryable"],
-        true
+        outcome.error.as_ref().unwrap().details.as_ref().unwrap()["kind"],
+        "RateLimit"
     );
     assert_eq!(provider_no_retry.requests().unwrap().len(), 1);
 }
@@ -978,7 +969,7 @@ fn provider_panics_complete_turn_and_do_not_leave_session_busy() {
     for _ in 0..2 {
         let outcome = run_turn(&runtime, &session_id, "panic");
         assert_eq!(outcome.status, TurnStatus::Failed);
-        assert_eq!(outcome.error.as_ref().unwrap().code, "internal");
+        assert_eq!(outcome.error.as_ref().unwrap().kind, "internal");
     }
 }
 
@@ -1001,7 +992,7 @@ fn describe_capability_returns_the_input_schema_and_validates_arguments() {
     let result = last_tool_result(&requests[1]);
     assert_eq!(result["input_schema"]["type"], "object");
     let result = last_tool_result(&requests[2]);
-    assert_eq!(result["error"]["code"], "invalid_arguments");
+    assert_eq!(result["error"]["kind"], "invalid_arguments");
 }
 
 mockall::mock! {

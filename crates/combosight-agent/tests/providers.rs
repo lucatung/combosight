@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use combosight_agent::cancellation::Cancellation;
 use combosight_agent::model::{
-    GenerationSettings, InputItem, ModelError, ModelErrorClass, ModelEvent, ModelProvider,
+    GenerationSettings, InputItem, ModelError, ModelErrorKind, ModelEvent, ModelProvider,
     ModelRequest, ModelResponse, ModelStream, ProviderStatus, ToolDefinition,
 };
 use combosight_agent::providers::{
@@ -535,7 +535,7 @@ fn tool_schemas_and_arguments_pass_through_unmodified() {
 
 #[test]
 fn invalid_streams_fail_terminally_without_completed_calls() {
-    let invalid_response = ModelErrorClass::InvalidResponse;
+    let invalid_response = ModelErrorKind::InvalidResponse;
     let cases = [
         (
             "invalid JSON",
@@ -566,7 +566,7 @@ fn invalid_streams_fail_terminally_without_completed_calls() {
                 "error",
                 json!({"type": "error", "error": {"message": "do not echo provider secrets"}}),
             ),
-            ModelErrorClass::Provider,
+            ModelErrorKind::Provider,
         ),
         (
             "response failed",
@@ -574,7 +574,7 @@ fn invalid_streams_fail_terminally_without_completed_calls() {
                 "response.failed",
                 json!({"type": "response.failed", "response": {"error": {"message": "do not echo"}}}),
             ),
-            ModelErrorClass::Provider,
+            ModelErrorKind::Provider,
         ),
         (
             "incomplete arguments",
@@ -614,7 +614,7 @@ fn invalid_streams_fail_terminally_without_completed_calls() {
             invalid_response,
         ),
     ];
-    for (label, body, class) in cases {
+    for (label, body, kind) in cases {
         let server = Server::sse(body);
         let mut stream = server.ollama().stream(request()).unwrap();
         let error = loop {
@@ -626,8 +626,8 @@ fn invalid_streams_fail_terminally_without_completed_calls() {
                 Ok(_) => {}
             }
         };
-        assert_eq!(error.class, class, "{label}");
-        if class == ModelErrorClass::Provider {
+        assert_eq!(error.kind, kind, "{label}");
+        if kind == ModelErrorKind::Provider {
             assert!(!error.to_string().contains("do not echo"), "{label}");
         }
         assert!(
@@ -645,7 +645,7 @@ fn wrong_content_type_and_invalid_utf8_are_rejected() {
     ] {
         let server = Server::new(200, mime, vec![body]);
         let error = collect(server.ollama().stream(request()).unwrap()).unwrap_err();
-        assert_eq!(error.class, ModelErrorClass::InvalidResponse);
+        assert_eq!(error.kind, ModelErrorKind::InvalidResponse);
     }
 }
 
@@ -740,7 +740,7 @@ fn deadline_applies_while_waiting_for_headers() {
     let mut req = request();
     req.timeout = Duration::from_millis(50);
     let error = collect(server.ollama().stream(req).unwrap()).unwrap_err();
-    assert_eq!(error.class, ModelErrorClass::Timeout);
+    assert_eq!(error.kind, ModelErrorKind::Timeout);
     assert!(server.request.recv_timeout(Duration::from_secs(2)).is_ok());
 }
 
@@ -759,7 +759,7 @@ fn deadline_that_elapses_before_the_first_poll_fails_without_connecting() {
     let stream = provider.stream(req).unwrap();
     clock.advance(Duration::from_millis(25));
     let error = collect(stream).unwrap_err();
-    assert_eq!(error.class, ModelErrorClass::Timeout);
+    assert_eq!(error.kind, ModelErrorKind::Timeout);
     assert_eq!(
         client.calls.load(Ordering::SeqCst),
         0,
@@ -815,29 +815,29 @@ fn response_byte_limit_is_exact() {
         if difference == 0 {
             assert_eq!(result.unwrap().1.text, "bounded");
         } else {
-            assert_eq!(result.unwrap_err().class, ModelErrorClass::InvalidResponse);
+            assert_eq!(result.unwrap_err().kind, ModelErrorKind::InvalidResponse);
         }
     }
 }
 
 #[test]
 fn http_errors_are_classified_and_never_echo_bodies() {
-    for (status, class, retryable) in [
-        (400, ModelErrorClass::InvalidRequest, false),
-        (401, ModelErrorClass::Authentication, false),
-        (403, ModelErrorClass::Authentication, false),
-        (404, ModelErrorClass::InvalidRequest, false),
-        (408, ModelErrorClass::Timeout, true),
-        (429, ModelErrorClass::RateLimit, true),
-        (500, ModelErrorClass::Provider, true),
-        (503, ModelErrorClass::Provider, true),
-        (504, ModelErrorClass::Timeout, true),
-        (302, ModelErrorClass::Provider, false),
+    for (status, kind, retryable) in [
+        (400, ModelErrorKind::InvalidRequest, false),
+        (401, ModelErrorKind::Authentication, false),
+        (403, ModelErrorKind::Authentication, false),
+        (404, ModelErrorKind::InvalidRequest, false),
+        (408, ModelErrorKind::Timeout, true),
+        (429, ModelErrorKind::RateLimit, true),
+        (500, ModelErrorKind::ServerError, true),
+        (503, ModelErrorKind::ServerError, true),
+        (504, ModelErrorKind::Timeout, true),
+        (302, ModelErrorKind::Provider, false),
     ] {
         let server = Server::new(status, "application/json", vec![b"test-secret".to_vec()]);
         let error = collect(server.ollama().stream(request()).unwrap()).unwrap_err();
-        assert_eq!(error.class, class);
-        assert_eq!(error.retryable, retryable);
+        assert_eq!(error.kind, kind);
+        assert_eq!(error.kind.is_retryable(), retryable);
         assert!(!error.to_string().contains("test-secret"));
     }
 }
@@ -915,13 +915,13 @@ fn lists_models_and_classifies_failures() {
         server.ollama().models().unwrap(),
         Some(vec!["alpha".to_owned(), "beta".to_owned()])
     );
-    for (status, class) in [
-        (401, ModelErrorClass::Authentication),
-        (429, ModelErrorClass::RateLimit),
+    for (status, kind) in [
+        (401, ModelErrorKind::Authentication),
+        (429, ModelErrorKind::RateLimit),
     ] {
         let server = Server::new(status, "application/json", vec![b"{}".to_vec()]);
         let error = server.ollama().models().unwrap_err();
-        assert_eq!(error.class, class);
+        assert_eq!(error.kind, kind);
     }
 }
 
@@ -930,8 +930,8 @@ fn invalid_models_responses_fail_explicitly() {
     for body in ["{}", "{\"data\":[{}]}", "not json"] {
         let server = Server::new(200, "application/json", vec![body.as_bytes().to_vec()]);
         assert_eq!(
-            server.ollama().check("test-model").unwrap_err().class,
-            ModelErrorClass::InvalidResponse,
+            server.ollama().check("test-model").unwrap_err().kind,
+            ModelErrorKind::InvalidResponse,
             "{body}"
         );
     }
@@ -948,7 +948,7 @@ fn models_response_byte_limit_is_exact() {
         if difference == 0 {
             assert_eq!(result.unwrap(), Some(ProviderStatus::Ready));
         } else {
-            assert_eq!(result.unwrap_err().class, ModelErrorClass::InvalidResponse);
+            assert_eq!(result.unwrap_err().kind, ModelErrorKind::InvalidResponse);
         }
     }
 }
@@ -972,8 +972,8 @@ fn cancellation_midstream_closes_connection_and_is_terminal() {
         combosight_agent::model::next_event_blocking(&mut *stream)
             .unwrap()
             .unwrap_err()
-            .class,
-        ModelErrorClass::Cancelled
+            .kind,
+        ModelErrorKind::Cancelled
     );
     assert!(combosight_agent::model::next_event_blocking(&mut *stream).is_none());
     server
@@ -1010,7 +1010,7 @@ fn cancelled_requests_do_not_connect() {
     let req = request();
     req.cancellation.cancel();
     let error = collect(server.ollama().stream(req).unwrap()).unwrap_err();
-    assert_eq!(error.class, ModelErrorClass::Cancelled);
+    assert_eq!(error.kind, ModelErrorKind::Cancelled);
     assert!(matches!(
         server.request.try_recv(),
         Err(mpsc::TryRecvError::Empty)
@@ -1041,8 +1041,8 @@ fn total_deadline_includes_streaming_and_provider_limit() {
         let error = combosight_agent::model::next_event_blocking(&mut *stream)
             .unwrap()
             .unwrap_err();
-        assert_eq!(error.class, ModelErrorClass::Timeout);
-        assert!(error.retryable);
+        assert_eq!(error.kind, ModelErrorKind::Timeout);
+        assert!(error.kind.is_retryable());
         assert!(combosight_agent::model::next_event_blocking(&mut *stream).is_none());
         server
             .disconnected
@@ -1060,8 +1060,8 @@ fn check_times_out_when_the_models_body_never_finishes() {
         .unwrap()
         .check("test-model")
         .unwrap_err();
-    assert_eq!(error.class, ModelErrorClass::Timeout);
-    assert!(error.retryable);
+    assert_eq!(error.kind, ModelErrorKind::Timeout);
+    assert!(error.kind.is_retryable());
 }
 
 #[test]
@@ -1079,8 +1079,8 @@ fn unreachable_endpoint_is_reported_by_check_and_fails_streams() {
         Some(ProviderStatus::Unreachable)
     );
     let error = collect(provider.stream(request()).unwrap()).unwrap_err();
-    assert_eq!(error.class, ModelErrorClass::Network);
-    assert!(error.retryable);
+    assert_eq!(error.kind, ModelErrorKind::Network);
+    assert!(error.kind.is_retryable());
 }
 
 #[test]
@@ -1089,7 +1089,7 @@ fn a_request_without_a_model_is_rejected() {
     let mut req = request();
     req.model.clear();
     let error = provider.stream(req).err().unwrap();
-    assert_eq!(error.class, ModelErrorClass::InvalidRequest);
+    assert_eq!(error.kind, ModelErrorKind::InvalidRequest);
 }
 
 #[test]
@@ -1149,7 +1149,7 @@ fn invalid_configuration_is_rejected_without_exposing_credentials() {
         })
         .err()
         .unwrap();
-        assert_eq!(error.class, ModelErrorClass::InvalidRequest);
+        assert_eq!(error.kind, ModelErrorKind::InvalidRequest);
         assert!(!error.to_string().contains("secret"));
 
         let error = OllamaProvider::new(OllamaConfig {
@@ -1158,7 +1158,7 @@ fn invalid_configuration_is_rejected_without_exposing_credentials() {
         })
         .err()
         .unwrap();
-        assert_eq!(error.class, ModelErrorClass::InvalidRequest);
+        assert_eq!(error.kind, ModelErrorKind::InvalidRequest);
 
         let error = OpenAiProvider::new(OpenAiConfig {
             base_url: url.into(),
@@ -1166,17 +1166,17 @@ fn invalid_configuration_is_rejected_without_exposing_credentials() {
         })
         .err()
         .unwrap();
-        assert_eq!(error.class, ModelErrorClass::InvalidRequest);
+        assert_eq!(error.kind, ModelErrorKind::InvalidRequest);
     }
     for key in ["", " ", "test-secret\r\nheader"] {
         let error = DeepSeekProvider::new(DeepSeekConfig::new(key))
             .err()
             .unwrap();
-        assert_eq!(error.class, ModelErrorClass::InvalidRequest, "{key:?}");
+        assert_eq!(error.kind, ModelErrorKind::InvalidRequest, "{key:?}");
         assert!(!error.to_string().contains("test-secret"), "{key:?}");
 
         let error = OpenAiProvider::new(OpenAiConfig::new(key)).err().unwrap();
-        assert_eq!(error.class, ModelErrorClass::InvalidRequest, "{key:?}");
+        assert_eq!(error.kind, ModelErrorKind::InvalidRequest, "{key:?}");
         assert!(!error.to_string().contains("test-secret"), "{key:?}");
     }
     let error = OllamaProvider::new(OllamaConfig {
@@ -1185,7 +1185,7 @@ fn invalid_configuration_is_rejected_without_exposing_credentials() {
     })
     .err()
     .unwrap();
-    assert_eq!(error.class, ModelErrorClass::InvalidRequest);
+    assert_eq!(error.kind, ModelErrorKind::InvalidRequest);
 }
 
 #[test]
@@ -1195,15 +1195,15 @@ fn invalid_generation_settings_fail_before_network_io() {
         let mut req = request();
         req.generation.temperature = Some(temperature);
         assert_eq!(
-            provider.stream(req).err().unwrap().class,
-            ModelErrorClass::InvalidRequest
+            provider.stream(req).err().unwrap().kind,
+            ModelErrorKind::InvalidRequest
         );
     }
     let mut req = request();
     req.timeout = Duration::ZERO;
     assert_eq!(
-        provider.stream(req).err().unwrap().class,
-        ModelErrorClass::InvalidRequest
+        provider.stream(req).err().unwrap().kind,
+        ModelErrorKind::InvalidRequest
     );
 }
 

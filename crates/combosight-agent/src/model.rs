@@ -172,7 +172,7 @@ pub enum ModelEvent {
 
 /// What kind of failure a [`ModelError`] describes.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
-pub enum ModelErrorClass {
+pub enum ModelErrorKind {
     /// The connection failed or the body could not be read.
     Network,
     /// The provider is throttling requests.
@@ -183,7 +183,9 @@ pub enum ModelErrorClass {
     InvalidRequest,
     /// The provider's response was malformed or broke the streaming contract.
     InvalidResponse,
-    /// The provider failed or reported an error of its own.
+    /// The provider's server failed (HTTP 5xx), which is usually transient.
+    ServerError,
+    /// The provider reported an error of its own, or answered with an unexpected status.
     Provider,
     /// The request's cancellation token fired.
     Cancelled,
@@ -193,30 +195,37 @@ pub enum ModelErrorClass {
     Internal,
 }
 
+impl ModelErrorKind {
+    /// Whether repeating the same request might succeed.
+    pub fn is_retryable(self) -> bool {
+        matches!(
+            self,
+            Self::Network | Self::RateLimit | Self::ServerError | Self::Timeout
+        )
+    }
+}
+
 /// A classified failure from a provider or stream.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ModelError {
-    pub class: ModelErrorClass,
+    pub kind: ModelErrorKind,
     /// Bundled adapters never include URLs, headers, or HTTP bodies in it.
     pub message: String,
-    /// Whether repeating the request might succeed. It is only a hint; the agent never retries.
-    pub retryable: bool,
 }
 
 impl ModelError {
-    /// Builds an error from its class, message, and retry hint.
-    pub fn new(class: ModelErrorClass, message: impl Into<String>, retryable: bool) -> Self {
+    /// Creates an error of the given kind.
+    pub fn new(kind: ModelErrorKind, message: impl Into<String>) -> Self {
         Self {
-            class,
+            kind,
             message: message.into(),
-            retryable,
         }
     }
 }
 
 impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}: {}", self.class, self.message)
+        write!(f, "{:?}: {}", self.kind, self.message)
     }
 }
 
@@ -357,13 +366,7 @@ impl ScriptedProvider {
         self.requests
             .lock()
             .map(|requests| requests.clone())
-            .map_err(|_| {
-                ModelError::new(
-                    ModelErrorClass::Internal,
-                    "mock request lock poisoned",
-                    false,
-                )
-            })
+            .map_err(|_| ModelError::new(ModelErrorKind::Internal, "mock request lock poisoned"))
     }
 }
 
@@ -378,31 +381,15 @@ impl ModelProvider for ScriptedProvider {
         let deadline = Instant::now().checked_add(request.timeout);
         self.requests
             .lock()
-            .map_err(|_| {
-                ModelError::new(
-                    ModelErrorClass::Internal,
-                    "mock request lock poisoned",
-                    false,
-                )
-            })?
+            .map_err(|_| ModelError::new(ModelErrorKind::Internal, "mock request lock poisoned"))?
             .push(request);
         let script = self
             .scripts
             .lock()
-            .map_err(|_| {
-                ModelError::new(
-                    ModelErrorClass::Internal,
-                    "mock script lock poisoned",
-                    false,
-                )
-            })?
+            .map_err(|_| ModelError::new(ModelErrorKind::Internal, "mock script lock poisoned"))?
             .pop_front()
             .ok_or_else(|| {
-                ModelError::new(
-                    ModelErrorClass::InvalidRequest,
-                    "mock script exhausted",
-                    false,
-                )
+                ModelError::new(ModelErrorKind::InvalidRequest, "mock script exhausted")
             })?;
         Ok(Box::new(ScriptStream {
             events: script.events.into(),
@@ -438,9 +425,8 @@ impl ModelStream for ScriptStream {
         if self.cancellation.is_cancelled() {
             self.terminal = true;
             return Poll::Ready(Some(Err(ModelError::new(
-                ModelErrorClass::Cancelled,
+                ModelErrorKind::Cancelled,
                 "provider request cancelled",
-                false,
             ))));
         }
         if let Some(ready_at) = self.next_ready_at
@@ -463,9 +449,8 @@ impl ModelStream for ScriptStream {
         {
             self.terminal = true;
             return Poll::Ready(Some(Err(ModelError::new(
-                ModelErrorClass::Timeout,
+                ModelErrorKind::Timeout,
                 "provider request timed out",
-                true,
             ))));
         }
         // The delay restarts after each event so it separates consecutive events.

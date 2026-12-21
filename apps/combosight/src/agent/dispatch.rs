@@ -24,12 +24,12 @@ use super::capabilities::{AddNodeInput, ConnectInput, DisconnectInput, NodeInput
 /// Bounds the size of a result, which the agent limits to 64 KiB, however large the workflow is.
 const MAX_LISTED_NODES: usize = 150;
 
-fn rejection(code: &str, message: impl Into<String>) -> HostError {
-    HostError::new(code, message)
+fn rejection(kind: &str, message: impl Into<String>) -> HostError {
+    HostError::new(kind, message)
 }
 
 fn workflow_rejection(error: WorkflowError) -> HostError {
-    let code = match &error {
+    let kind = match &error {
         WorkflowError::UnknownOperator(_)
         | WorkflowError::UnknownNode(_)
         | WorkflowError::UnknownPort { .. }
@@ -38,7 +38,7 @@ fn workflow_rejection(error: WorkflowError) -> HostError {
         WorkflowError::InvalidParam { .. } | WorkflowError::TypeMismatch { .. } => "invalid_input",
         WorkflowError::Cycle | WorkflowError::DuplicateNode(_) => "not_applicable",
     };
-    rejection(code, error.to_string())
+    rejection(kind, error.to_string())
 }
 
 fn parse<T: serde::de::DeserializeOwned>(request: &CapabilityRequest) -> Result<T, HostError> {

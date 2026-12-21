@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 use crate::cancellation::{Cancellation, WaitCancelled};
 use crate::model::{
-    InputItem, ModelError, ModelErrorClass, ModelEvent, ModelProvider, ModelRequest, ModelResponse,
+    InputItem, ModelError, ModelErrorKind, ModelEvent, ModelProvider, ModelRequest, ModelResponse,
     ModelStream, ProviderStatus, ToolCall, ToolDefinition, Usage, block_on,
 };
 use crate::time::{Clock, Sleep, SystemClock};
@@ -369,7 +369,7 @@ impl Endpoint {
     }
 
     /// The model IDs the endpoint serves. An unreachable, unauthorized, or rate-limited endpoint is
-    /// reported as an error with the matching class rather than an empty list.
+    /// reported as an error of the matching kind rather than an empty list.
     fn model_ids(&self, headers: &[(String, String)]) -> Result<Vec<String>, ModelError> {
         match self.fetch_models(headers)? {
             FetchedModels::Models(models) => Ok(models),
@@ -451,9 +451,8 @@ impl Endpoint {
         loop {
             if self.clock.now() >= deadline {
                 return Err(ModelError::new(
-                    ModelErrorClass::Timeout,
+                    ModelErrorKind::Timeout,
                     "provider check timed out",
-                    true,
                 ));
             }
             let count = block_on(std::future::poll_fn(|cx| {
@@ -461,7 +460,7 @@ impl Endpoint {
             }))
             .map_err(|error| match error {
                 HttpTransportError::Timeout => {
-                    ModelError::new(ModelErrorClass::Timeout, "provider check timed out", true)
+                    ModelError::new(ModelErrorKind::Timeout, "provider check timed out")
                 }
                 other => transport_error(other),
             })?;
@@ -879,24 +878,21 @@ impl ResponsesStream {
             }
             "response.failed" => {
                 return Err(ModelError::new(
-                    ModelErrorClass::Provider,
+                    ModelErrorKind::Provider,
                     "provider reported a failed response",
-                    false,
                 ));
             }
             "error" => {
                 return Err(ModelError::new(
-                    ModelErrorClass::Provider,
+                    ModelErrorKind::Provider,
                     "provider reported a streaming error",
-                    false,
                 ));
             }
             _ => {
                 if raw.get("error").is_some_and(|v| !v.is_null()) {
                     return Err(ModelError::new(
-                        ModelErrorClass::Provider,
+                        ModelErrorKind::Provider,
                         "provider reported a streaming error",
-                        false,
                     ));
                 }
             }
@@ -1059,24 +1055,20 @@ fn string_field<'a>(value: &'a Value, field: &str) -> Result<Option<&'a str>, Mo
 }
 
 fn invalid_request(message: &str) -> ModelError {
-    ModelError::new(ModelErrorClass::InvalidRequest, message, false)
+    ModelError::new(ModelErrorKind::InvalidRequest, message)
 }
 
 fn invalid_response(message: &str) -> ModelError {
-    ModelError::new(ModelErrorClass::InvalidResponse, message, false)
+    ModelError::new(ModelErrorKind::InvalidResponse, message)
 }
 
 /// The interruption errors that both the transport and the stream itself report.
 fn cancelled() -> ModelError {
-    ModelError::new(
-        ModelErrorClass::Cancelled,
-        "provider request cancelled",
-        false,
-    )
+    ModelError::new(ModelErrorKind::Cancelled, "provider request cancelled")
 }
 
 fn timed_out() -> ModelError {
-    ModelError::new(ModelErrorClass::Timeout, "provider request timed out", true)
+    ModelError::new(ModelErrorKind::Timeout, "provider request timed out")
 }
 
 fn transport_error(error: HttpTransportError) -> ModelError {
@@ -1085,24 +1077,23 @@ fn transport_error(error: HttpTransportError) -> ModelError {
         HttpTransportError::Timeout => timed_out(),
         // Only the health check tells these apart, because it reports `Unreachable` as a status.
         HttpTransportError::Unreachable | HttpTransportError::Network => ModelError::new(
-            ModelErrorClass::Network,
+            ModelErrorKind::Network,
             "provider connection or body read failed",
-            true,
         ),
     }
 }
 
 fn status_error(status: u16) -> ModelError {
     // The message carries only the status code; server bodies are deliberately left out.
-    let (class, retryable) = match status {
-        401 | 403 => (ModelErrorClass::Authentication, false),
-        408 | 504 => (ModelErrorClass::Timeout, true),
-        429 => (ModelErrorClass::RateLimit, true),
-        400..=499 => (ModelErrorClass::InvalidRequest, false),
-        500..=599 => (ModelErrorClass::Provider, true),
-        _ => (ModelErrorClass::Provider, false),
+    let kind = match status {
+        401 | 403 => ModelErrorKind::Authentication,
+        408 | 504 => ModelErrorKind::Timeout,
+        429 => ModelErrorKind::RateLimit,
+        400..=499 => ModelErrorKind::InvalidRequest,
+        500..=599 => ModelErrorKind::ServerError,
+        _ => ModelErrorKind::Provider,
     };
-    ModelError::new(class, format!("provider returned HTTP {status}"), retryable)
+    ModelError::new(kind, format!("provider returned HTTP {status}"))
 }
 
 /// The endpoint status that `check` surfaces as a [`ProviderStatus`] instead of an error.
@@ -1118,16 +1109,14 @@ fn status_to_provider_status(status: u16) -> Option<ProviderStatus> {
 fn models_status_error(status: ProviderStatus) -> ModelError {
     match status {
         ProviderStatus::Unauthorized => ModelError::new(
-            ModelErrorClass::Authentication,
+            ModelErrorKind::Authentication,
             "provider rejected the API key",
-            false,
         ),
         ProviderStatus::RateLimited => ModelError::new(
-            ModelErrorClass::RateLimit,
+            ModelErrorKind::RateLimit,
             "provider is rate limiting requests",
-            true,
         ),
-        _ => ModelError::new(ModelErrorClass::Network, "provider is unreachable", true),
+        _ => ModelError::new(ModelErrorKind::Network, "provider is unreachable"),
     }
 }
 
@@ -1187,7 +1176,7 @@ mod tests {
         clock.advance(Duration::from_secs(5));
         assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
         match stream.poll_next(&mut cx) {
-            Poll::Ready(Some(Err(error))) => assert_eq!(error.class, ModelErrorClass::Timeout),
+            Poll::Ready(Some(Err(error))) => assert_eq!(error.kind, ModelErrorKind::Timeout),
             _ => panic!("expected a timeout"),
         }
     }
@@ -1205,7 +1194,7 @@ mod tests {
         cancellation.cancel();
         assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
         match stream.poll_next(&mut cx) {
-            Poll::Ready(Some(Err(error))) => assert_eq!(error.class, ModelErrorClass::Cancelled),
+            Poll::Ready(Some(Err(error))) => assert_eq!(error.kind, ModelErrorKind::Cancelled),
             _ => panic!("expected cancellation"),
         }
     }
