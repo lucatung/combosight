@@ -145,9 +145,9 @@ impl TurnStatus {
     }
 }
 
-/// The transcript's view of one tool call the model proposed.
+/// A tool call in the transcript, including its host lifecycle and result.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ActionCard {
+pub struct ToolCallRecord {
     pub action_id: String,
     /// Tool name as the model saw it, such as `viewer__set_color`.
     pub name: String,
@@ -173,7 +173,7 @@ pub struct TranscriptMessage {
     /// Model reasoning text; always empty for user messages and for replayed history.
     pub reasoning: String,
     /// Tool calls proposed in this message; only assistant messages have any.
-    pub actions: Vec<ActionCard>,
+    pub tool_calls: Vec<ToolCallRecord>,
     /// `false` while an assistant message is streaming or if it was cut short by a failure.
     pub completed: bool,
 }
@@ -899,7 +899,7 @@ impl AgentEngine {
                     role: "user".into(),
                     text: request.text.clone(),
                     reasoning: String::new(),
-                    actions: vec![],
+                    tool_calls: vec![],
                     completed: true,
                 }],
                 model_calls: 0,
@@ -1181,12 +1181,12 @@ impl TurnRunner {
         Ok(())
     }
 
-    fn current_action(&mut self) -> &mut ActionCard {
+    fn current_action(&mut self) -> &mut ToolCallRecord {
         self.record
             .messages
             .last_mut()
             .expect("assistant message exists")
-            .actions
+            .tool_calls
             .last_mut()
             .expect("action exists")
     }
@@ -1221,7 +1221,7 @@ impl TurnRunner {
                 role: "assistant".into(),
                 text: String::new(),
                 reasoning: String::new(),
-                actions: vec![],
+                tool_calls: vec![],
                 completed: false,
             });
             let response = match self.model(instructions, input).await {
@@ -1282,8 +1282,8 @@ impl TurnRunner {
                     .messages
                     .last_mut()
                     .expect("assistant message exists")
-                    .actions
-                    .push(ActionCard {
+                    .tool_calls
+                    .push(ToolCallRecord {
                         action_id: action_id.clone(),
                         name: call.name.clone(),
                         arguments_summary: bounded_summary(&call.arguments),

@@ -59,9 +59,9 @@ fn a_ui_thread_drains_the_queue_after_a_wake_and_reports_outcomes() {
     assert_eq!(outcome.status, TurnStatus::Succeeded);
     ui.join().unwrap();
     let conversation = runtime.conversation(&session_id).unwrap();
-    let action = &conversation.turns[0].messages[1].actions[0];
-    assert_eq!(action.request_id.as_deref(), Some("request_1"));
-    assert_eq!(action.state, "completed");
+    let tool_call = &conversation.turns[0].messages[1].tool_calls[0];
+    assert_eq!(tool_call.request_id.as_deref(), Some("request_1"));
+    assert_eq!(tool_call.state, "completed");
 }
 
 #[derive(Default)]

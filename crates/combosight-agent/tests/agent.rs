@@ -222,9 +222,16 @@ fn tool_calls_publish_requests_and_return_host_outcomes() {
     assert_eq!(result["output"]["text"], "first");
     assert_eq!(result["host_operation_id"], "op_request_1");
     let conversation = runtime.conversation(&session_id).unwrap();
-    let card = &conversation.turns[0].messages[1].actions[0];
-    assert_eq!(card.request_id.as_deref(), result["request_id"].as_str());
-    assert_eq!(card.state, "completed");
+    let tool_call = &conversation.turns[0].messages[1].tool_calls[0];
+    assert_eq!(
+        tool_call.request_id.as_deref(),
+        result["request_id"].as_str()
+    );
+    assert_eq!(tool_call.state, "completed");
+    let serialized = serde_json::to_value(&conversation).unwrap();
+    let message = &serialized["turns"][0]["messages"][1];
+    assert_eq!(message["tool_calls"][0]["state"], "completed");
+    assert!(message.get("actions").is_none());
 }
 
 fn with_reasoning_item(mut script: Script, id: &str) -> Script {
@@ -288,8 +295,8 @@ fn invalid_proposals_are_repaired_without_reaching_the_host() {
         conversation.turns[0]
             .messages
             .iter()
-            .flat_map(|message| &message.actions)
-            .all(|action| action.request_id.is_none())
+            .flat_map(|message| &message.tool_calls)
+            .all(|tool_call| tool_call.request_id.is_none())
     );
 }
 
@@ -587,8 +594,8 @@ fn turn_cancellation_waits_for_the_host_to_confirm() {
     wait_until(|| !host.cancellations.lock().unwrap().is_empty());
     assert_eq!(host.cancellations.lock().unwrap().as_slice(), ["request_1"]);
     let conversation = runtime.conversation(&session_id).unwrap();
-    let card = &conversation.turns[0].messages[1].actions[0];
-    assert_eq!(card.state, "cancelled");
+    let tool_call = &conversation.turns[0].messages[1].tool_calls[0];
+    assert_eq!(tool_call.state, "cancelled");
 }
 
 #[test]

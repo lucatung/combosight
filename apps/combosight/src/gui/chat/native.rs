@@ -7,7 +7,7 @@
 //! provider or model change.
 
 use combosight_agent::agent::{
-    ActionCard, Conversation, TranscriptMessage, TurnRecord, TurnStatus,
+    Conversation, ToolCallRecord, TranscriptMessage, TurnRecord, TurnStatus,
 };
 use egui::{Align, CentralPanel, Frame, Layout, Margin, Panel, RichText, ScrollArea, Ui};
 
@@ -503,7 +503,7 @@ fn transcript_turn(ui: &mut Ui, turn: &TurnRecord) {
 fn transcript_message(ui: &mut Ui, message: &TranscriptMessage) {
     let palette = theme::palette();
     let user = message.role == "user";
-    if message.text.is_empty() && message.reasoning.is_empty() && message.actions.is_empty() {
+    if message.text.is_empty() && message.reasoning.is_empty() && message.tool_calls.is_empty() {
         return;
     }
     let width = ui.available_width();
@@ -544,18 +544,18 @@ fn transcript_message(ui: &mut Ui, message: &TranscriptMessage) {
                 );
             });
         }
-        for action in &message.actions {
-            transcript_action(ui, action);
+        for tool_call in &message.tool_calls {
+            transcript_tool_call(ui, tool_call);
         }
     });
     ui.add_space(6.0);
 }
 
-fn transcript_action(ui: &mut Ui, action: &ActionCard) {
+fn transcript_tool_call(ui: &mut Ui, tool_call: &ToolCallRecord) {
     let palette = theme::palette();
     // The stable English state strings come from the agent's transcript; the interface text is
     // selected here, beside the color each state is shown in.
-    let (color, state) = match action.state.as_str() {
+    let (color, state) = match tool_call.state.as_str() {
         "proposed" => (palette.warning, localized!("proposed", "已提出").into()),
         "published" => (palette.warning, localized!("published", "已发布").into()),
         "accepted" => (palette.warning, localized!("accepted", "已接收").into()),
@@ -591,7 +591,7 @@ fn transcript_action(ui: &mut Ui, action: &ActionCard) {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(action.name.replace("__", "."))
+                    RichText::new(tool_call.name.replace("__", "."))
                         .monospace()
                         .small(),
                 );
@@ -602,17 +602,17 @@ fn transcript_action(ui: &mut Ui, action: &ActionCard) {
                     .small()
                     .color(palette.text_dim),
             )
-            .id_salt(&action.action_id)
+            .id_salt(&tool_call.action_id)
             .show(ui, |ui| {
                 ui.label(
                     RichText::new(
-                        serde_json::to_string_pretty(&action.arguments_summary)
+                        serde_json::to_string_pretty(&tool_call.arguments_summary)
                             .expect("JSON value"),
                     )
                     .monospace()
                     .small(),
                 );
-                if let Some(result) = &action.result {
+                if let Some(result) = &tool_call.result {
                     ui.label(
                         RichText::new(serde_json::to_string_pretty(result).expect("JSON value"))
                             .monospace()

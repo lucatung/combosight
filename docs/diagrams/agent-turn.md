@@ -17,7 +17,7 @@ sequenceDiagram
         Provider-->>Agent: Authoritative completed response
         Agent->>Agent: Finalize assistant message in live Conversation
         alt Completed action
-            Agent->>Agent: Add proposed ActionCard to live Conversation
+            Agent->>Agent: Add proposed ToolCallRecord to live Conversation
             alt Unknown tool or invalid arguments
                 Agent->>Agent: Mark action failed, spend repair
                 Agent->>Agent: Append function_call_output feedback

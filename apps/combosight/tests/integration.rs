@@ -468,8 +468,12 @@ async fn a_proposal_outside_the_schema_is_never_applied() {
         fixture.tool_result(0)["error"]["kind"],
         json!("invalid_arguments")
     );
-    let actions = &fixture.conversation().turns[0].messages[1].actions;
-    assert!(actions.iter().all(|action| action.request_id.is_none()));
+    let tool_calls = &fixture.conversation().turns[0].messages[1].tool_calls;
+    assert!(
+        tool_calls
+            .iter()
+            .all(|tool_call| tool_call.request_id.is_none())
+    );
     assert!(fixture.host.session.is_some());
 }
 
