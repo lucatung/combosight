@@ -789,7 +789,6 @@ fn http_adapter_drives_agent_sessions() {
         .start_turn(TurnRequest {
             session_id,
             text: "Hello".into(),
-            cancellation: Cancellation::new(),
         })
         .unwrap()
         .outcome()
@@ -1326,7 +1325,6 @@ fn streams_first_chunk_before_second_chunk_is_sent() {
         .start_turn(TurnRequest {
             session_id: session_id.clone(),
             text: "hi".into(),
-            cancellation: Cancellation::new(),
         })
         .unwrap();
 

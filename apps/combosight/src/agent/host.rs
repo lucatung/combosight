@@ -13,8 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 use clap::Parser;
-use combosight_agent::agent::{AgentLimits, SessionConfig, TurnRequest, TurnStatus};
-use combosight_agent::cancellation::Cancellation;
+use combosight_agent::agent::{AgentLimits, SessionConfig, TurnHandle, TurnRequest, TurnStatus};
 use combosight_agent::model::{GenerationSettings, ModelProvider, ProviderStatus};
 use combosight_agent::queue::WakeCallback;
 use combosight_agent::runtime::{Runtime, RuntimeConfig};
@@ -183,8 +182,8 @@ pub struct AgentHost {
     models_request: u64,
     /// Builds providers from the environment, or from a test stub.
     loader: ModelLoader,
-    /// Cancellation token of the running turn; present exactly while a turn runs.
-    turn: Option<Cancellation>,
+    /// The active turn's handle, kept until the UI applies its outcome.
+    turn: Option<Arc<TurnHandle>>,
 }
 
 impl AgentHost {
@@ -432,15 +431,14 @@ impl AgentHost {
         }
         let runtime = self.runtime.clone().ok_or("Connect a provider first")?;
         let session = self.session.clone().ok_or("Connect a provider first")?;
-        let cancellation = Cancellation::new();
         let handle = runtime
             .start_turn(TurnRequest {
                 session_id: session.clone(),
                 text,
-                cancellation: cancellation.clone(),
             })
             .map_err(|error| error.to_string())?;
-        self.turn = Some(cancellation);
+        let handle = Arc::new(handle);
+        self.turn = Some(handle.clone());
         let sender = self.sender.clone();
         let wake = self.wake.clone();
         self.executor.spawn(async move {

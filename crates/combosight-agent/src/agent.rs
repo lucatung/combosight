@@ -103,9 +103,6 @@ pub struct TurnRequest {
     pub session_id: String,
     /// The user's message. Must not be blank.
     pub text: String,
-    /// Cancelling this token cancels the turn. The turn uses a child token, so cancelling the
-    /// turn through its [`TurnHandle`] leaves this one untouched.
-    pub cancellation: Cancellation,
 }
 
 /// Where a turn is in its lifecycle: what a running turn is doing, or how it ended.
@@ -876,9 +873,7 @@ impl AgentEngine {
         }
         state.last_turn += 1;
         let turn_id = format!("turn_{}", state.last_turn);
-        // A child token lets the caller's token cancel the turn without the handle's cancel
-        // (or drop) cancelling the caller's token.
-        let cancellation = request.cancellation.child();
+        let cancellation = Cancellation::new();
         let slot = TurnSlot::new(self.clock.clone());
         let config = state.config.clone();
         let transcript = state.transcript.clone();

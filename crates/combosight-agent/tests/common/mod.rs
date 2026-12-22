@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use combosight_agent::agent::{AgentLimits, SessionConfig, TurnHandle, TurnOutcome, TurnRequest};
 use combosight_agent::broker::{CapabilityRequest, HostError};
-use combosight_agent::cancellation::Cancellation;
 use combosight_agent::capability::{CapabilityDescriptor, Catalogue};
 use combosight_agent::model::{GenerationSettings, ModelProvider, ModelResponse, Script, ToolCall};
 use combosight_agent::queue::{HostEvent, HostEventQueue, RecvTimeoutError};
@@ -40,7 +39,6 @@ pub fn turn(session_id: &str, text: &str) -> TurnRequest {
     TurnRequest {
         session_id: session_id.into(),
         text: text.into(),
-        cancellation: Cancellation::new(),
     }
 }
 

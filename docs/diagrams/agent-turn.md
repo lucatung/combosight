@@ -39,10 +39,13 @@ sequenceDiagram
     end
     Agent->>Agent: Commit final TurnRecord to Conversation and release turn slot
     Agent-->>Host: TurnOutcome
-    Note over Host,Broker: Dropping or cancelling a turn stops the stream and asks the host to cancel its request
+    Note over Host,Broker: Calling TurnHandle.cancel() or dropping the handle stops the stream and asks the host to cancel its request
     Host->>Agent: close_session or shutdown
     Agent->>Broker: Ask the host to cancel the session's outstanding requests
     Note over Host,Agent: Closing a session discards its in-memory Conversation and request state
 ```
+
+The runtime creates the turn's cancellation token. The host supplies only the session ID and message
+in `TurnRequest` and uses the returned `TurnHandle` to stop that turn.
 
 All `Agent` and `Provider` steps above run as tasks on the runtime's shared worker pool, so turns from many sessions run concurrently while each turn's own sequence stays as shown. That pool is either the agent runtime's own Tokio runtime or, when the host calls `RuntimeBuilder::with_tokio_handle`, the host's Tokio runtime.

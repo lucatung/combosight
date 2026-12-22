@@ -223,7 +223,8 @@ impl Runtime {
     }
 
     /// Starts a turn on the agent executor and returns its handle without waiting for the model.
-    /// Turns of the same or different sessions run concurrently.
+    /// Turns of the same or different sessions run concurrently. Cancel an individual turn
+    /// through [`TurnHandle::cancel`] or by dropping its handle.
     ///
     /// The turn uses the catalogue current at this call. Fails with [`RuntimeError::Agent`] if the
     /// message is blank, the catalogue's tool names collide, the session is unknown or closed, or

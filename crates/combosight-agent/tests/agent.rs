@@ -871,7 +871,7 @@ fn malformed_completed_calls_are_repaired_before_any_request_is_published() {
 }
 
 #[test]
-fn total_deadline_times_out_the_request_and_preserves_parent_token() {
+fn total_deadline_times_out_the_host_request() {
     let (runtime, host) = app();
     // The host stays silent so that nothing but the deadline settles the request. The request
     // deadline is capped at the turn deadline; whichever timer fires first, the request times out.
@@ -881,12 +881,9 @@ fn total_deadline_times_out_the_request_and_preserves_parent_token() {
     let mut configuration = config(provider);
     configuration.limits.turn_timeout = Some(Duration::from_millis(20));
     let session_id = create_session(&runtime, configuration);
-    let input = turn(&session_id, "deadline");
-    let parent = input.cancellation.clone();
-    let handle = runtime.start_turn(input).unwrap();
+    let handle = runtime.start_turn(turn(&session_id, "deadline")).unwrap();
     let outcome = outcome_within(&handle).unwrap();
     assert_eq!(outcome.status, TurnStatus::TimedOut);
-    assert!(!parent.is_cancelled());
     wait_until(|| !host.cancellations.lock().unwrap().is_empty());
     assert_eq!(host.cancellations.lock().unwrap().as_slice(), ["request_1"]);
     assert!(host.request(0).cancellation.is_cancelled());

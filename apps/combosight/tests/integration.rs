@@ -13,6 +13,7 @@ use std::time::Duration;
 use combosight::agent::capabilities::catalogue;
 use combosight::agent::dispatch::{Dispatcher, state_summary};
 use combosight::agent::host::AgentHost;
+use combosight_agent::agent::TurnStatus;
 use combosight_agent::model::{ModelResponse, Script, ScriptedProvider, ToolCall};
 use combosight_agent::queue::WakeCallback;
 use combosight_workflow::operator::operators;
@@ -128,6 +129,43 @@ fn action(name: &str, arguments: Json) -> Script {
         finish_reason: "tool_calls".into(),
         ..ModelResponse::default()
     })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_turn_cancels_the_model_and_clears_the_busy_state() {
+    let mut fixture = Fixture::new();
+    fixture.connect(vec![Script {
+        delay: Duration::from_secs(60),
+        ..reply("not delivered")
+    }]);
+    let provider = fixture.provider.as_ref().unwrap().clone();
+    fixture.host.send("wait".into()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while provider.requests().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("model call did not start");
+
+    fixture.host.stop_turn();
+    assert!(fixture.host.busy());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            fixture.pump();
+            if !fixture.host.busy() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("host operation timed out");
+    assert_eq!(
+        fixture.conversation().turns[0].status,
+        TurnStatus::Cancelled
+    );
+    assert!(provider.requests().unwrap()[0].cancellation.is_cancelled());
 }
 
 #[tokio::test(flavor = "multi_thread")]

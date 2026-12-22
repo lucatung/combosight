@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use combosight_agent::agent::{AgentLimits, SessionConfig, TurnRequest, TurnStatus};
-use combosight_agent::cancellation::Cancellation;
 use combosight_agent::model::GenerationSettings;
 use combosight_agent::providers::{OllamaConfig, OllamaProvider};
 use combosight_agent::runtime::{Runtime, RuntimeConfig};
@@ -89,7 +88,6 @@ fn turn_streams_over_the_connection_a_provider_check_opened() {
         .start_turn(TurnRequest {
             session_id: session,
             text: "hello".into(),
-            cancellation: Cancellation::new(),
         })
         .unwrap();
     let outcome = turn
