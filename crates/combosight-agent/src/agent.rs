@@ -219,7 +219,7 @@ impl Conversation {
 
     /// Replaces the turn with the same ID, or appends it, dropping the oldest turns beyond
     /// [`MAX_CONVERSATION_TURNS`].
-    fn record_turn(&mut self, record: TurnRecord) {
+    fn upsert_turn(&mut self, record: TurnRecord) {
         match self
             .turns
             .iter()
@@ -1157,7 +1157,7 @@ impl TurnRunner {
         self.conversation
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .record_turn(self.record.clone());
+            .upsert_turn(self.record.clone());
     }
 
     fn status(&mut self, status: TurnStatus) {
