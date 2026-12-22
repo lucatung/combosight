@@ -246,9 +246,10 @@ impl Runtime {
     /// Stops agent work, asks the host to cancel outstanding requests, and discards the session.
     ///
     /// Blocks until the session's running turns have finished, which can take up to
-    /// `cancellation_grace` if the host has not confirmed cancelling a request. Conversation and
-    /// request state are then dropped. Other sessions are not affected. Fails with
-    /// [`RuntimeError::Agent`] if the session is unknown or already closed.
+    /// [`host_cancellation_timeout`](crate::agent::AgentLimits::host_cancellation_timeout) if the
+    /// host has not confirmed cancelling a request. Conversation and request state are then
+    /// dropped. Other sessions are not affected. Fails with [`RuntimeError::Agent`] if the
+    /// session is unknown or already closed.
     pub fn close_session(&self, session_id: &str) -> Result<(), RuntimeError> {
         // Both steps run even if the first fails, so the host is still asked to cancel.
         let closed = self.agents.close_session(session_id);

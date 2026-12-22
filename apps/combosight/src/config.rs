@@ -211,7 +211,7 @@ impl AppConfig {
             limits.max_provider_retries = retries;
         }
 
-        let generation = GenerationSettings {
+        let generation_settings = GenerationSettings {
             temperature: model_override
                 .and_then(|m| m.temperature)
                 .or(provider.temperature),
@@ -220,7 +220,7 @@ impl AppConfig {
                 .or(provider.max_output_tokens),
         };
 
-        (limits, generation)
+        (limits, generation_settings)
     }
 
     /// Builds a [`ModelProvider`] for `choice` using this config and environment variables.
@@ -466,11 +466,11 @@ mod tests {
         assert_eq!(cfg.app.language.as_deref(), Some("en"));
         assert_eq!(cfg.app.theme.as_deref(), Some("dark"));
         assert!(!cfg.show_fps());
-        let (limits, generation) = cfg.resolve_session(ProviderChoice::Ollama, "any");
+        let (limits, generation_settings) = cfg.resolve_session(ProviderChoice::Ollama, "any");
         assert_eq!(limits.max_model_calls, 64);
         assert_eq!(limits.max_repairs, 5);
         assert_eq!(limits.turn_timeout, None);
-        assert_eq!(generation.max_output_tokens, None);
+        assert_eq!(generation_settings.max_output_tokens, None);
     }
 
     #[test]

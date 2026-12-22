@@ -117,7 +117,7 @@ pub struct ModelRequest {
     /// Ordered conversation items sent in the Responses API `input` array.
     pub input: Vec<InputItem>,
     pub tools: Vec<ToolDefinition>,
-    pub generation: GenerationSettings,
+    pub generation_settings: GenerationSettings,
     /// Cancelling it must end the stream with a `Cancelled` error. A stream observes the token
     /// but never cancels it.
     pub cancellation: Cancellation,

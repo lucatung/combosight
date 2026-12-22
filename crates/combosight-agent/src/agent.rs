@@ -41,9 +41,9 @@ static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 /// Bounds that keep one turn, and the turns of one session, finite.
 ///
 /// Counters are per turn. Exceeding a count limit ends the turn with
-/// [`TurnStatus::BudgetExceeded`]. A session is rejected if any required duration is zero (except
-/// `cancellation_grace`), `max_concurrent_turns` or `max_model_calls` is zero, or a duration
-/// overflows the clock.
+/// [`TurnStatus::BudgetExceeded`]. A session is rejected if any required duration is zero
+/// (except [`host_cancellation_timeout`](Self::host_cancellation_timeout)),
+/// `max_concurrent_turns` or `max_model_calls` is zero, or a duration overflows the clock.
 #[derive(Clone, Debug)]
 pub struct AgentLimits {
     /// How many turns a session may run at the same time.
@@ -60,8 +60,9 @@ pub struct AgentLimits {
     pub turn_timeout: Option<Duration>,
     /// How long the agent waits for the host to settle one capability request.
     pub host_request_timeout: Duration,
-    /// How long a cancelled turn waits for the host to confirm cancellation of its request.
-    pub cancellation_grace: Duration,
+    /// How long a turn waits for the host to confirm cancellation of a capability request after
+    /// the turn is cancelled or reaches its deadline. Zero skips this wait.
+    pub host_cancellation_timeout: Duration,
     /// Maximum automatic retries for retryable provider errors (rate limits, network errors,
     /// server errors) before failing the turn. Zero disables automatic retries.
     pub max_provider_retries: usize,
@@ -76,7 +77,7 @@ impl Default for AgentLimits {
             request_timeout: Duration::from_secs(120),
             turn_timeout: None,
             host_request_timeout: Duration::from_secs(120),
-            cancellation_grace: Duration::from_secs(5),
+            host_cancellation_timeout: Duration::from_secs(5),
             max_provider_retries: 2,
         }
     }
@@ -93,7 +94,7 @@ pub struct SessionConfig {
     pub host_instructions: String,
     /// Additional instructions for this session, placed after `host_instructions`.
     pub session_instructions: String,
-    pub generation: GenerationSettings,
+    pub generation_settings: GenerationSettings,
     pub limits: AgentLimits,
 }
 
@@ -798,12 +799,12 @@ impl AgentEngine {
             || limits.host_request_timeout.is_zero()
             || now.checked_add(limits.request_timeout).is_none()
             || now.checked_add(limits.host_request_timeout).is_none()
-            || now.checked_add(limits.cancellation_grace).is_none()
+            || now.checked_add(limits.host_cancellation_timeout).is_none()
             || config
-                .generation
+                .generation_settings
                 .temperature
                 .is_some_and(|t| !t.is_finite() || t < 0.0)
-            || config.generation.max_output_tokens == Some(0)
+            || config.generation_settings.max_output_tokens == Some(0)
         {
             return Err(RuntimeError::Agent("invalid session configuration".into()));
         }
@@ -1484,9 +1485,10 @@ impl TurnRunner {
         };
         self.agents.broker.cancel(&handle.key, reason);
         // Cancellation is cooperative: give the host a bounded chance to confirm it. The turn
-        // cancellation already fired, so this wait races only the grace deadline.
-        let grace_deadline = self.agents.clock.now() + self.config.limits.cancellation_grace;
-        let _ = self.settled_before(&handle, grace_deadline).await;
+        // has already stopped waiting, so this wait races only the cancellation deadline.
+        let cancellation_deadline =
+            self.agents.clock.now() + self.config.limits.host_cancellation_timeout;
+        let _ = self.settled_before(&handle, cancellation_deadline).await;
         Err(error)
     }
 
@@ -1565,7 +1567,7 @@ impl TurnRunner {
                 instructions: instructions.clone(),
                 input: input.clone(),
                 tools: self.tools.definitions.clone(),
-                generation: self.config.generation.clone(),
+                generation_settings: self.config.generation_settings.clone(),
                 cancellation: self.cancellation.child(),
                 timeout,
             };

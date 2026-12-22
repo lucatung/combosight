@@ -28,9 +28,9 @@ pub fn config(provider: Arc<dyn ModelProvider>) -> SessionConfig {
         model: "offline".into(),
         host_instructions: HOST_INSTRUCTIONS.into(),
         session_instructions: SESSION_INSTRUCTIONS.into(),
-        generation: GenerationSettings::default(),
+        generation_settings: GenerationSettings::default(),
         limits: AgentLimits {
-            cancellation_grace: Duration::from_millis(5),
+            host_cancellation_timeout: Duration::from_millis(5),
             ..AgentLimits::default()
         },
     }

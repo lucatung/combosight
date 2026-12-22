@@ -220,7 +220,7 @@ fn request() -> ModelRequest {
             description: "Echo".into(),
             parameters: json!({"type": "object"}),
         }],
-        generation: GenerationSettings::default(),
+        generation_settings: GenerationSettings::default(),
         cancellation: Cancellation::new(),
         timeout: Duration::from_secs(5),
     }
@@ -397,7 +397,7 @@ fn request_maps_history_tools_settings_and_secret_header() {
     let provider = server.deepseek();
     let mut req = request();
     req.instructions = "system".into();
-    req.generation = GenerationSettings {
+    req.generation_settings = GenerationSettings {
         temperature: Some(0.25),
         max_output_tokens: Some(100),
     };
@@ -781,7 +781,7 @@ fn http_adapter_drives_agent_sessions() {
             model: "test-model".into(),
             host_instructions: String::new(),
             session_instructions: String::new(),
-            generation: GenerationSettings::default(),
+            generation_settings: GenerationSettings::default(),
             limits: AgentLimits::default(),
         })
         .unwrap();
@@ -1110,7 +1110,7 @@ fn ollama_sends_no_credentials_or_thinking_control() {
 #[test]
 fn all_adapters_use_stateless_responses_api_and_max_output_tokens() {
     let mut req = request();
-    req.generation.max_output_tokens = Some(10);
+    req.generation_settings.max_output_tokens = Some(10);
     for body in [
         sent_body(|_| {}, req.clone()),
         sent_body_deepseek(|_| {}, req.clone()),
@@ -1193,7 +1193,7 @@ fn invalid_generation_settings_fail_before_network_io() {
     let provider = OllamaProvider::new(OllamaConfig::default()).unwrap();
     for temperature in [f32::NAN, f32::INFINITY, -0.1, 2.1] {
         let mut req = request();
-        req.generation.temperature = Some(temperature);
+        req.generation_settings.temperature = Some(temperature);
         assert_eq!(
             provider.stream(req).err().unwrap().kind,
             ModelErrorKind::InvalidRequest
@@ -1317,7 +1317,7 @@ fn streams_first_chunk_before_second_chunk_is_sent() {
             model: "test-model".into(),
             host_instructions: String::new(),
             session_instructions: String::new(),
-            generation: GenerationSettings::default(),
+            generation_settings: GenerationSettings::default(),
             limits: AgentLimits::default(),
         })
         .unwrap();

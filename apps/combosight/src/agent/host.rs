@@ -322,13 +322,13 @@ impl AgentHost {
         )
     }
 
-    /// Like [`AgentHost::connect`], with explicit `limits` and `generation` settings.
+    /// Like [`AgentHost::connect`], with explicit `limits` and `generation_settings`.
     pub fn connect_with_settings(
         &mut self,
         provider: Arc<dyn ModelProvider>,
         model: String,
         limits: AgentLimits,
-        generation: GenerationSettings,
+        generation_settings: GenerationSettings,
     ) -> Result<(), String> {
         self.require_idle()?;
         // The first session reuses the startup runtime; later ones need a fresh runtime.
@@ -348,7 +348,7 @@ impl AgentHost {
                 model,
                 host_instructions: HOST_INSTRUCTIONS.into(),
                 session_instructions,
-                generation,
+                generation_settings,
                 limits,
             })
             .map_err(|error| error.to_string())?;
@@ -412,8 +412,8 @@ impl AgentHost {
             return Err("Choose a model before connecting".into());
         }
         let provider = (self.loader)(choice)?;
-        let (limits, generation) = self.config.resolve_session(choice, model);
-        self.connect_with_settings(provider, model.to_owned(), limits, generation)
+        let (limits, generation_settings) = self.config.resolve_session(choice, model);
+        self.connect_with_settings(provider, model.to_owned(), limits, generation_settings)
     }
 
     /// Starts a model turn with `text` and the host context observed now.

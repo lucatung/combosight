@@ -487,9 +487,9 @@ fn responses_body(request: &ModelRequest) -> Result<Value, ModelError> {
         return Err(invalid_request("a model name is required"));
     }
     if request.timeout.is_zero()
-        || request.generation.max_output_tokens == Some(0)
+        || request.generation_settings.max_output_tokens == Some(0)
         || request
-            .generation
+            .generation_settings
             .temperature
             .is_some_and(|t| !t.is_finite() || !(0.0..=2.0).contains(&t))
     {
@@ -512,10 +512,10 @@ fn responses_body(request: &ModelRequest) -> Result<Value, ModelError> {
     if !request.tools.is_empty() {
         body["tools"] = tools_json(&request.tools);
     }
-    if let Some(temperature) = request.generation.temperature {
+    if let Some(temperature) = request.generation_settings.temperature {
         body["temperature"] = json!(temperature);
     }
-    if let Some(max_tokens) = request.generation.max_output_tokens {
+    if let Some(max_tokens) = request.generation_settings.max_output_tokens {
         body["max_output_tokens"] = json!(max_tokens);
     }
     Ok(body)
@@ -1268,7 +1268,7 @@ mod tests {
                 instructions: String::new(),
                 input: vec![InputItem::user("hello")],
                 tools: vec![],
-                generation: GenerationSettings::default(),
+                generation_settings: GenerationSettings::default(),
                 cancellation: Cancellation::new(),
                 timeout: Duration::from_secs(5),
             })

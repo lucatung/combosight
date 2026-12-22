@@ -80,7 +80,7 @@ fn turn_streams_over_the_connection_a_provider_check_opened() {
             model: "m".into(),
             host_instructions: String::new(),
             session_instructions: String::new(),
-            generation: GenerationSettings::default(),
+            generation_settings: GenerationSettings::default(),
             limits: AgentLimits::default(),
         })
         .unwrap();

@@ -553,7 +553,7 @@ fn dropping_the_runtime_does_not_wait_for_a_silent_host() {
         json!({"text": "x", "silent": true}),
     )]));
     let mut configuration = config(provider);
-    configuration.limits.cancellation_grace = common::WAIT_LIMIT;
+    configuration.limits.host_cancellation_timeout = common::WAIT_LIMIT;
     let session_id = create_session(&runtime, configuration);
     let _handle = runtime.start_turn(turn(&session_id, "wait")).unwrap();
     wait_until(|| host.count() == 1);
@@ -569,8 +569,8 @@ fn turn_cancellation_waits_for_the_host_to_confirm() {
         json!({"text": "x", "wait": true}),
     )]));
     let mut configuration = config(provider);
-    // Long enough that only the host's confirmation, not the grace period, can end the wait.
-    configuration.limits.cancellation_grace = common::WAIT_LIMIT;
+    // Long enough that only the host's confirmation, not the timeout, can end the wait.
+    configuration.limits.host_cancellation_timeout = common::WAIT_LIMIT;
     let session_id = create_session(&runtime, configuration);
     let handle = runtime.start_turn(turn(&session_id, "wait")).unwrap();
     wait_until(|| host.count() == 1);
