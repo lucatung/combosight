@@ -446,9 +446,9 @@ impl AgentHost {
                 .wait()
                 .await
                 .map_err(|error| (TurnStatus::Failed, error.to_string()));
-            let result = result.and_then(|outcome| match &outcome.error {
-                Some(error) => Err((outcome.status, error.to_string())),
-                None => Ok(outcome.status),
+            let result = result.and_then(|outcome| match &outcome.result {
+                Err(error) => Err((outcome.status(), error.to_string())),
+                Ok(_) => Ok(outcome.status()),
             });
             publish(&sender, &wake, Completion::Turn(session, result));
         });

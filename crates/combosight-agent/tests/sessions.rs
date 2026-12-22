@@ -19,7 +19,10 @@ fn session_conversation_is_recorded_and_discarded_on_close() {
         .unwrap();
 
     let handle = runtime.start_turn(turn(&id, "hi")).unwrap();
-    assert_eq!(outcome_within(&handle).unwrap().text, "hello");
+    assert_eq!(
+        outcome_within(&handle).unwrap().result.as_deref().unwrap(),
+        "hello"
+    );
     let conversation = runtime.conversation(&id).unwrap();
     assert_eq!(conversation.session_id, id);
     assert_eq!(conversation.turns.len(), 1);
@@ -54,7 +57,9 @@ fn a_runtime_hosts_many_sessions_and_can_create_more_after_a_close() {
             .unwrap()
             .outcome()
             .unwrap()
-            .text,
+            .result
+            .as_deref()
+            .unwrap(),
         "two"
     );
     assert!(runtime.start_turn(turn(&first, "hi")).is_err());
@@ -103,7 +108,7 @@ fn sessions_number_turns_and_requests_independently() {
         let handle = runtime.start_turn(turn(id, "echo")).unwrap();
         assert_eq!(handle.turn_id, "turn_1");
         assert_eq!(
-            outcome_within(&handle).unwrap().status,
+            outcome_within(&handle).unwrap().status(),
             TurnStatus::Succeeded
         );
     }
@@ -162,7 +167,7 @@ fn turns_in_different_sessions_run_at_the_same_time(worker_threads: usize) {
     // Cancelling one session leaves the others waiting.
     runtime.cancel_session(&sessions[0]).unwrap();
     assert_eq!(
-        outcome_within(&handles[0]).unwrap().status,
+        outcome_within(&handles[0]).unwrap().status(),
         TurnStatus::Cancelled
     );
     assert!(handles[1..].iter().all(|handle| !handle.is_finished()));
@@ -171,7 +176,7 @@ fn turns_in_different_sessions_run_at_the_same_time(worker_threads: usize) {
     }
     for handle in &handles[1..] {
         assert_eq!(
-            outcome_within(handle).unwrap().status,
+            outcome_within(handle).unwrap().status(),
             TurnStatus::Cancelled
         );
     }
@@ -195,7 +200,7 @@ fn closing_one_session_leaves_the_others_running() {
 
     runtime.close_session(&closing).unwrap();
     assert_eq!(
-        outcome_within(&closing_handle).unwrap().status,
+        outcome_within(&closing_handle).unwrap().status(),
         TurnStatus::Cancelled
     );
     assert!(!staying_handle.is_finished());
@@ -204,7 +209,7 @@ fn closing_one_session_leaves_the_others_running() {
 
     runtime.cancel_session(&staying).unwrap();
     assert_eq!(
-        outcome_within(&staying_handle).unwrap().status,
+        outcome_within(&staying_handle).unwrap().status(),
         TurnStatus::Cancelled
     );
 }

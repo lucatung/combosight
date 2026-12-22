@@ -142,14 +142,29 @@ fn streaming_reply_updates_partial_transcript_and_authoritative_final() {
     let outcome = outcome_within(&handle).unwrap();
     assert!(handle.is_finished());
     assert!(handle.try_outcome().is_some());
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
-    assert_eq!(outcome.text, "hello!");
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
+    assert_eq!(outcome.result.as_deref().unwrap(), "hello!");
     assert_eq!(outcome.usage.input_tokens, 10);
     let conversation = runtime.conversation(&session_id).unwrap();
     let message = conversation.turns[0].messages.last().unwrap();
     assert!(message.completed);
     assert_eq!(message.text, "hello!");
     assert_eq!(message.reasoning, "checked");
+}
+
+#[test]
+fn an_empty_final_reply_is_still_a_success() {
+    let (runtime, _) = app();
+    let session_id = create_session(
+        &runtime,
+        config(Arc::new(ScriptedProvider::new([reply("")]))),
+    );
+    let outcome = run_turn(&runtime, &session_id, "hello");
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
+    assert_eq!(outcome.result.as_deref().unwrap(), "");
+    let conversation = runtime.conversation(&session_id).unwrap();
+    assert_eq!(conversation.turns[0].status, outcome.status());
+    assert!(conversation.turns[0].error.is_none());
 }
 
 #[test]
@@ -207,7 +222,7 @@ fn tool_calls_publish_requests_and_return_host_outcomes() {
     ]));
     let session_id = create_session(&runtime, config(provider.clone()));
     let outcome = run_turn(&runtime, &session_id, "echo twice");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     assert_eq!(outcome.actions, 2);
     assert_eq!(host.count(), 2);
     let published = host.request(0);
@@ -285,7 +300,7 @@ fn invalid_proposals_are_repaired_without_reaching_the_host() {
     ]));
     let session_id = create_session(&runtime, config(provider.clone()));
     let outcome = run_turn(&runtime, &session_id, "invalid");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     assert_eq!(outcome.repairs, 2);
     assert_eq!(host.count(), 0);
     let result = last_tool_result(&provider.requests().unwrap()[1]);
@@ -309,7 +324,7 @@ fn host_rejections_reach_the_model_as_repairable_outcomes() {
     ]));
     let session_id = create_session(&runtime, config(provider.clone()));
     let outcome = run_turn(&runtime, &session_id, "edit");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     assert_eq!(outcome.repairs, 1);
     assert_eq!(host.count(), 1);
     let result = last_tool_result(&provider.requests().unwrap()[1]);
@@ -341,7 +356,7 @@ fn host_failures_reach_the_model_as_failed_results() {
         )
         .unwrap();
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     assert_eq!(outcome.actions, 1);
 
     let result = last_tool_result(&provider.requests().unwrap()[1]);
@@ -375,7 +390,7 @@ fn invalid_provider_responses_are_repaired_and_text_is_streamed() {
     let session_id = create_session(&runtime, config(provider.clone()));
     let outcome = run_turn(&runtime, &session_id, "reply");
     assert_eq!(outcome.repairs, 1);
-    assert_eq!(outcome.text, "done");
+    assert_eq!(outcome.result.as_deref().unwrap(), "done");
     let conversation = runtime.conversation(&session_id).unwrap();
     assert_eq!(conversation.turns[0].messages.last().unwrap().text, "done");
     let requests = provider.requests().unwrap();
@@ -427,7 +442,8 @@ fn model_and_repair_budgets_are_exact() {
         }
         let session_id = create_session(&runtime, configuration);
         let outcome = run_turn(&runtime, &session_id, "loop");
-        assert_eq!(outcome.status, TurnStatus::BudgetExceeded, "{limit}");
+        assert_eq!(outcome.status(), TurnStatus::BudgetExceeded, "{limit}");
+        assert_eq!(outcome.result.as_ref().unwrap_err().kind, "budget");
         assert_eq!(outcome.actions, expected_actions, "{limit}");
         assert_eq!(outcome.model_calls, expected_calls, "{limit}");
         assert_eq!(outcome.repairs, expected_repairs, "{limit}");
@@ -447,7 +463,7 @@ fn consecutive_repair_counter_resets_after_successful_action() {
     configuration.limits.max_repairs = 1;
     let session_id = create_session(&runtime, configuration);
     let outcome = run_turn(&runtime, &session_id, "recover");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     assert_eq!(outcome.repairs, 2);
 }
 
@@ -466,7 +482,7 @@ fn model_request_and_total_turn_timeouts_are_distinct() {
         let session_id = create_session(&runtime, configuration);
         let outcome = run_turn(&runtime, &session_id, "wait");
         assert_eq!(
-            outcome.status,
+            outcome.status(),
             if total {
                 TurnStatus::TimedOut
             } else {
@@ -474,7 +490,7 @@ fn model_request_and_total_turn_timeouts_are_distinct() {
             }
         );
         assert_eq!(
-            outcome.error.as_ref().unwrap().kind,
+            outcome.result.as_ref().unwrap_err().kind,
             if total {
                 "turn_timeout"
             } else {
@@ -510,7 +526,8 @@ fn cancelling_a_turn_cancels_the_model_call() {
     let (_runtime, provider, _, handle) = turn_waiting_for_the_model();
     handle.cancel();
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::Cancelled);
+    assert_eq!(outcome.status(), TurnStatus::Cancelled);
+    assert_eq!(outcome.result.as_ref().unwrap_err().kind, "cancelled");
     assert!(model_call_was_cancelled(&provider));
 }
 
@@ -522,7 +539,13 @@ fn dropping_the_turn_handle_cancels_the_turn_and_frees_the_session() {
     wait_until(|| status().is_final());
     assert_eq!(status(), TurnStatus::Cancelled);
     assert!(model_call_was_cancelled(&provider));
-    assert_eq!(run_turn(&runtime, &session_id, "again").text, "next");
+    assert_eq!(
+        run_turn(&runtime, &session_id, "again")
+            .result
+            .as_deref()
+            .unwrap(),
+        "next"
+    );
 }
 
 #[test]
@@ -530,7 +553,7 @@ fn cancelling_the_session_cancels_its_running_turn() {
     let (runtime, provider, session_id, handle) = turn_waiting_for_the_model();
     runtime.cancel_session(&session_id).unwrap();
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::Cancelled);
+    assert_eq!(outcome.status(), TurnStatus::Cancelled);
     assert!(model_call_was_cancelled(&provider));
 }
 
@@ -539,7 +562,7 @@ fn shutdown_cancels_running_turns_and_rejects_new_ones() {
     let (runtime, provider, session_id, handle) = turn_waiting_for_the_model();
     runtime.shutdown().unwrap();
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::Cancelled);
+    assert_eq!(outcome.status(), TurnStatus::Cancelled);
     assert!(model_call_was_cancelled(&provider));
     assert!(runtime.start_turn(turn(&session_id, "again")).is_err());
 }
@@ -549,7 +572,7 @@ fn dropping_the_runtime_cancels_running_turns() {
     let (runtime, provider, _, handle) = turn_waiting_for_the_model();
     drop(runtime);
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::Cancelled);
+    assert_eq!(outcome.status(), TurnStatus::Cancelled);
     assert!(model_call_was_cancelled(&provider));
 }
 
@@ -583,7 +606,7 @@ fn turn_cancellation_waits_for_the_host_to_confirm() {
     wait_until(|| host.count() == 1);
     handle.cancel();
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::Cancelled);
+    assert_eq!(outcome.status(), TurnStatus::Cancelled);
     assert!(matches!(
         runtime.report(
             &RequestKey::new(&session_id, "request_1"),
@@ -609,7 +632,7 @@ fn a_host_request_timeout_reaches_the_model_as_timed_out() {
     configuration.limits.host_request_timeout = Duration::from_millis(20);
     let session_id = create_session(&runtime, configuration);
     let outcome = run_turn(&runtime, &session_id, "slow");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     let result = last_tool_result(&provider.requests().unwrap()[1]);
     assert_eq!(result["status"], "timed_out");
     assert_eq!(result["error"]["kind"], "timed_out");
@@ -628,11 +651,11 @@ fn outstanding_requests_are_listed_in_context_and_by_action() {
     wait_until(|| host.count() == 1);
     first.cancel();
     assert_eq!(
-        outcome_within(&first).unwrap().status,
+        outcome_within(&first).unwrap().status(),
         TurnStatus::Cancelled
     );
     let outcome = run_turn(&runtime, &session_id, "status?");
-    assert_eq!(outcome.text, "still pending");
+    assert_eq!(outcome.result.as_deref().unwrap(), "still pending");
     let requests = provider.requests().unwrap();
     // The cancelled turn paired its unanswered tool call with a cancelled output before turn 2.
     assert!(requests[1].input.iter().any(|item| matches!(
@@ -672,14 +695,23 @@ fn concurrent_turns_run_independently_until_the_cap() {
     wait_until(|| slow.requests().unwrap().len() == 2);
     assert!(runtime.start_turn(turn(&session_id, "overlap")).is_err());
     assert_eq!(
-        run_turn(&other_runtime, &other_id, "go").text,
+        run_turn(&other_runtime, &other_id, "go")
+            .result
+            .as_deref()
+            .unwrap(),
         "independent"
     );
     first.cancel();
     second.cancel();
     outcome_within(&first).unwrap();
     outcome_within(&second).unwrap();
-    assert_eq!(run_turn(&runtime, &session_id, "go").text, "independent");
+    assert_eq!(
+        run_turn(&runtime, &session_id, "go")
+            .result
+            .as_deref()
+            .unwrap(),
+        "independent"
+    );
 }
 
 #[test]
@@ -741,7 +773,7 @@ fn a_running_turn_keeps_its_catalogue_when_capabilities_are_replaced() {
             .unwrap();
     }
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     assert_eq!(outcome.actions, 2);
     run_turn(&runtime, &session_id, "again");
 
@@ -776,11 +808,11 @@ fn transcript_carries_turns_verbatim_and_model_can_manage_context() {
     ]));
     let session_id = create_session(&runtime, config(provider.clone()));
     assert_eq!(
-        run_turn(&runtime, &session_id, "first turn").status,
+        run_turn(&runtime, &session_id, "first turn").status(),
         TurnStatus::Succeeded
     );
     assert_eq!(
-        run_turn(&runtime, &session_id, "clean up context").status,
+        run_turn(&runtime, &session_id, "clean up context").status(),
         TurnStatus::Succeeded
     );
 
@@ -830,8 +862,8 @@ fn provider_failures_are_classified_and_retried_up_to_limit() {
     configuration.limits.max_provider_retries = 1;
     let session_id = create_session(&runtime, configuration);
     let outcome = run_turn(&runtime, &session_id, "retry");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
-    assert_eq!(outcome.text, "recovered after retry");
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
+    assert_eq!(outcome.result.as_deref().unwrap(), "recovered after retry");
     assert_eq!(provider.requests().unwrap().len(), 2);
 
     // With retries disabled, the first retryable error fails immediately.
@@ -846,9 +878,15 @@ fn provider_failures_are_classified_and_retried_up_to_limit() {
     no_retry_cfg.limits.max_provider_retries = 0;
     let no_retry_session = create_session(&runtime, no_retry_cfg);
     let outcome = run_turn(&runtime, &no_retry_session, "fail");
-    assert_eq!(outcome.status, TurnStatus::Failed);
+    assert_eq!(outcome.status(), TurnStatus::Failed);
     assert_eq!(
-        outcome.error.as_ref().unwrap().details.as_ref().unwrap()["kind"],
+        outcome
+            .result
+            .as_ref()
+            .unwrap_err()
+            .details
+            .as_ref()
+            .unwrap()["kind"],
         "RateLimit"
     );
     assert_eq!(provider_no_retry.requests().unwrap().len(), 1);
@@ -871,7 +909,7 @@ fn malformed_completed_calls_are_repaired_before_any_request_is_published() {
     ]));
     let session_id = create_session(&runtime, config(provider));
     let outcome = run_turn(&runtime, &session_id, "invalid");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     assert_eq!(outcome.repairs, 1);
     assert_eq!(outcome.actions, 0);
     assert_eq!(host.count(), 0);
@@ -890,7 +928,8 @@ fn total_deadline_times_out_the_host_request() {
     let session_id = create_session(&runtime, configuration);
     let handle = runtime.start_turn(turn(&session_id, "deadline")).unwrap();
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::TimedOut);
+    assert_eq!(outcome.status(), TurnStatus::TimedOut);
+    assert_eq!(outcome.result.as_ref().unwrap_err().kind, "turn_timeout");
     wait_until(|| !host.cancellations.lock().unwrap().is_empty());
     assert_eq!(host.cancellations.lock().unwrap().as_slice(), ["request_1"]);
     assert!(host.request(0).cancellation.is_cancelled());
@@ -948,8 +987,8 @@ fn host_defined_provider_runs_without_bundled_adapter_or_health_check() {
     assert_eq!(provider.check("model").unwrap(), None);
     let session_id = create_session(&runtime, config(provider));
     let outcome = run_turn(&runtime, &session_id, "question");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
-    assert_eq!(outcome.text, "custom: question");
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
+    assert_eq!(outcome.result.as_deref().unwrap(), "custom: question");
     assert_eq!(outcome.actions, 0);
     runtime.shutdown().unwrap();
 }
@@ -972,8 +1011,8 @@ fn provider_panics_complete_turn_and_do_not_leave_session_busy() {
     let session_id = create_session(&runtime, config(Arc::new(PanickingProvider)));
     for _ in 0..2 {
         let outcome = run_turn(&runtime, &session_id, "panic");
-        assert_eq!(outcome.status, TurnStatus::Failed);
-        assert_eq!(outcome.error.as_ref().unwrap().kind, "internal");
+        assert_eq!(outcome.status(), TurnStatus::Failed);
+        assert_eq!(outcome.result.as_ref().unwrap_err().kind, "internal");
     }
 }
 
@@ -1069,6 +1108,6 @@ fn next_step_drives_inline_dispatch_with_injected_mock_provider() {
         }
     };
     assert_eq!(dispatched, 1);
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
-    assert_eq!(outcome.text, "done inline");
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
+    assert_eq!(outcome.result.as_deref().unwrap(), "done inline");
 }

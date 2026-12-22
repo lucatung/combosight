@@ -56,7 +56,7 @@ fn a_ui_thread_drains_the_queue_after_a_wake_and_reports_outcomes() {
     });
     let handle = runtime.start_turn(turn(&session_id, "go")).unwrap();
     let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
     ui.join().unwrap();
     let conversation = runtime.conversation(&session_id).unwrap();
     let tool_call = &conversation.turns[0].messages[1].tool_calls[0];
@@ -106,7 +106,7 @@ fn a_turn_outcome_polls_with_a_waker() {
         panic!("woken before the turn settled");
     };
     let outcome = outcome.unwrap();
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn request_keys_keep_runtimes_with_the_same_request_id_apart() {
         )
         .unwrap();
     assert_eq!(
-        outcome_within(&first_turn).unwrap().status,
+        outcome_within(&first_turn).unwrap().status(),
         TurnStatus::Succeeded
     );
     assert!(matches!(
@@ -153,7 +153,7 @@ fn request_keys_keep_runtimes_with_the_same_request_id_apart() {
 
     second_turn.cancel();
     assert_eq!(
-        outcome_within(&second_turn).unwrap().status,
+        outcome_within(&second_turn).unwrap().status(),
         TurnStatus::Cancelled
     );
     assert!(matches!(
@@ -185,7 +185,7 @@ fn closing_an_in_memory_session_cancels_its_requests_and_forgets_it() {
 
     runtime.close_session(&session_id).unwrap();
     assert_eq!(
-        outcome_within(&handle).unwrap().status,
+        outcome_within(&handle).unwrap().status(),
         TurnStatus::Cancelled
     );
     assert!(request.cancellation.is_cancelled());
@@ -212,7 +212,7 @@ fn shutdown_closes_the_queue_after_signalling_outstanding_work() {
     let request = next_request(&queue);
     runtime.shutdown().unwrap();
     assert_eq!(
-        outcome_within(&handle).unwrap().status,
+        outcome_within(&handle).unwrap().status(),
         TurnStatus::Cancelled
     );
     assert!(matches!(
@@ -280,7 +280,7 @@ fn refused_reports_are_returned_directly_and_leave_the_request_unchanged() {
         .completed(json!({"text": "hi"}))
         .unwrap();
     assert_eq!(
-        outcome_within(&handle).unwrap().status,
+        outcome_within(&handle).unwrap().status(),
         TurnStatus::Succeeded
     );
 }
@@ -331,7 +331,7 @@ fn sequential_reports_apply_in_call_order() {
     responder.completed(json!({"text": "hi"})).unwrap();
 
     assert_eq!(
-        outcome_within(&handle).unwrap().status,
+        outcome_within(&handle).unwrap().status(),
         TurnStatus::Succeeded
     );
     assert!(matches!(
@@ -360,7 +360,7 @@ fn a_receiving_thread_forwards_events_into_the_hosts_own_channel() {
     };
     request.responder().completed(json!({"text": "x"})).unwrap();
     assert_eq!(
-        outcome_within(&handle).unwrap().status,
+        outcome_within(&handle).unwrap().status(),
         TurnStatus::Succeeded
     );
     runtime.shutdown().unwrap();
@@ -388,7 +388,7 @@ fn a_dispatcher_thread_ends_when_the_runtime_shuts_down() {
 
     let handle = start_call(&runtime, "test.echo");
     assert_eq!(
-        outcome_within(&handle).unwrap().status,
+        outcome_within(&handle).unwrap().status(),
         TurnStatus::Succeeded
     );
     assert_eq!(handled.load(Ordering::SeqCst), 1);
@@ -427,7 +427,7 @@ fn an_async_host_awaits_events_and_answers_through_a_responder() {
         .completed(json!({"text": "ok"}))
         .unwrap();
     assert_eq!(
-        outcome_within(&handle).unwrap().status,
+        outcome_within(&handle).unwrap().status(),
         TurnStatus::Succeeded
     );
 }

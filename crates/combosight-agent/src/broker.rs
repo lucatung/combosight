@@ -336,9 +336,9 @@ impl fmt::Debug for Responder {
     }
 }
 
-/// A snapshot of a request as the agent knows it, available through inspection.
+/// A snapshot of a host capability request as the agent knows it, available through inspection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RequestRecord {
+pub struct HostRequestRecord {
     pub request_id: String,
     pub session_id: String,
     pub turn_id: Option<String>,
@@ -368,7 +368,7 @@ pub struct RequestRecord {
     pub updated_at: Timestamp,
 }
 
-impl RequestRecord {
+impl HostRequestRecord {
     /// The session-qualified identity of this request.
     pub fn key(&self) -> RequestKey {
         RequestKey::new(&self.session_id, &self.request_id)
@@ -500,24 +500,24 @@ impl std::error::Error for PublishError {}
 
 /// One published request's shared settlement state.
 struct RequestSlot {
-    record: Mutex<RequestRecord>,
+    record: Mutex<HostRequestRecord>,
     /// Tasks waiting for settlement, woken by every record change.
     wakers: WakerSet,
 }
 
 impl RequestSlot {
-    fn new(record: RequestRecord) -> Arc<Self> {
+    fn new(record: HostRequestRecord) -> Arc<Self> {
         Arc::new(Self {
             record: Mutex::new(record),
             wakers: WakerSet::default(),
         })
     }
 
-    fn get(&self) -> RequestRecord {
+    fn get(&self) -> HostRequestRecord {
         self.lock().clone()
     }
 
-    fn replace(&self, record: RequestRecord) {
+    fn replace(&self, record: HostRequestRecord) {
         *self.lock() = record;
         // Wakers run after the record lock is released, so a woken task can poll immediately.
         self.wakers.wake_all();
@@ -526,7 +526,7 @@ impl RequestSlot {
     /// Reports whether the request settled, registering the context's waker for the next record
     /// change while it stays outstanding. Settled means no longer outstanding, so `TimedOut` and
     /// `Indeterminate` count even though a late report may still follow.
-    fn poll_settled(&self, cx: &mut Context<'_>) -> Poll<RequestRecord> {
+    fn poll_settled(&self, cx: &mut Context<'_>) -> Poll<HostRequestRecord> {
         let record = self.get();
         if !record.status.is_outstanding() {
             return Poll::Ready(record);
@@ -542,7 +542,7 @@ impl RequestSlot {
     }
 
     // A record is replaced as a whole, so a poisoned lock still holds a consistent record.
-    fn lock(&self) -> MutexGuard<'_, RequestRecord> {
+    fn lock(&self) -> MutexGuard<'_, HostRequestRecord> {
         self.record.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -554,13 +554,13 @@ pub(crate) struct RequestHandle {
 }
 
 impl RequestHandle {
-    pub(crate) fn poll_settled(&self, cx: &mut Context<'_>) -> Poll<RequestRecord> {
+    pub(crate) fn poll_settled(&self, cx: &mut Context<'_>) -> Poll<HostRequestRecord> {
         self.slot.poll_settled(cx)
     }
 
     /// Waits until the host settles the request or the agent stops waiting for it.
     #[cfg(test)]
-    pub fn settled(&self) -> RequestRecord {
+    pub fn settled(&self) -> HostRequestRecord {
         struct Unpark(std::thread::Thread);
         impl std::task::Wake for Unpark {
             fn wake(self: Arc<Self>) {
@@ -783,7 +783,7 @@ impl Broker {
     }
 
     /// Outstanding requests plus settled ones whose outcome is still unknown.
-    pub fn pending(&self, session_id: &str) -> Vec<RequestRecord> {
+    pub fn pending(&self, session_id: &str) -> Vec<HostRequestRecord> {
         let state = self.lock_state();
         let mut records: Vec<_> = state
             .entries
@@ -845,7 +845,7 @@ impl Broker {
             cancellation: cancellation.clone(),
             responder,
         };
-        let record = RequestRecord::published(&request);
+        let record = HostRequestRecord::published(&request);
         let key = request.key();
         let slot = RequestSlot::new(record);
         state.entries.insert(
@@ -953,7 +953,7 @@ fn expire(broker: Weak<BrokerInner>, key: &RequestKey) {
 
 /// Applies a report and returns the output violation, if any, that turned completion into failure.
 fn transition(
-    record: &mut RequestRecord,
+    record: &mut HostRequestRecord,
     report: HostReport,
     max_output_bytes: usize,
 ) -> Result<Option<ReportError>, ReportError> {

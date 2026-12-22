@@ -48,4 +48,8 @@ sequenceDiagram
 The runtime creates the turn's cancellation token. The host supplies only the session ID and message
 in `TurnRequest` and uses the returned `TurnHandle` to stop that turn.
 
+`TurnOutcome.result` contains either the model's final reply (which may be empty) or the
+`AgentError` that ended the turn. `TurnOutcome.status()` derives the final status from that result.
+An outer `RuntimeError` means the turn task failed to produce an outcome at all.
+
 All `Agent` and `Provider` steps above run as tasks on the runtime's shared worker pool, so turns from many sessions run concurrently while each turn's own sequence stays as shown. That pool is either the agent runtime's own Tokio runtime or, when the host calls `RuntimeBuilder::with_tokio_handle`, the host's Tokio runtime.

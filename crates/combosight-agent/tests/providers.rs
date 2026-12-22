@@ -793,8 +793,8 @@ fn http_adapter_drives_agent_sessions() {
         .unwrap()
         .outcome()
         .unwrap();
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
-    assert_eq!(outcome.text, "Connected");
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
+    assert_eq!(outcome.result.as_deref().unwrap(), "Connected");
     runtime.shutdown().unwrap();
 }
 
@@ -1352,6 +1352,6 @@ fn streams_first_chunk_before_second_chunk_is_sent() {
         .outcome_timeout(Duration::from_secs(3))
         .unwrap()
         .unwrap();
-    assert_eq!(outcome.text, "hello world");
+    assert_eq!(outcome.result.as_deref().unwrap(), "hello world");
     server.join().unwrap();
 }

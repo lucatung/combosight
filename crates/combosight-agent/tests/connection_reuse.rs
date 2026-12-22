@@ -94,7 +94,7 @@ fn turn_streams_over_the_connection_a_provider_check_opened() {
         .outcome_timeout(Duration::from_secs(5))
         .unwrap()
         .expect("the turn must not hang on a pooled connection");
-    assert_eq!(outcome.status, TurnStatus::Succeeded);
-    assert_eq!(outcome.text, "hi");
+    assert_eq!(outcome.status(), TurnStatus::Succeeded);
+    assert_eq!(outcome.result.as_deref().unwrap(), "hi");
     runtime.shutdown().unwrap();
 }

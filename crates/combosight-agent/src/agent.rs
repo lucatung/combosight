@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use crate::broker::{
-    Broker, CancelReason, Publication, PublishError, RequestHandle, RequestRecord, RequestStatus,
+    Broker, CancelReason, HostRequestRecord, Publication, PublishError, RequestHandle,
+    RequestStatus,
 };
 use crate::cancellation::{Cancellation, WaitCancelled};
 use crate::capability::{Catalogue, SharedCatalogue};
@@ -266,23 +267,34 @@ impl fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-/// The final result of a turn, returned by [`TurnHandle`].
+/// The final result of a turn.
 #[derive(Clone, Debug)]
 pub struct TurnOutcome {
     pub turn_id: String,
-    pub status: TurnStatus,
-    /// The model's final reply. Empty unless the turn succeeded.
-    pub text: String,
-    /// Why the turn did not succeed; `None` on success.
-    pub error: Option<AgentError>,
+    pub result: Result<String, AgentError>,
     pub model_calls: usize,
     pub actions: usize,
     pub repairs: usize,
     pub usage: Usage,
 }
 
-/// What the model sees of an outcome. Anything but completion carries an error for repair feedback.
-fn request_result(record: &RequestRecord) -> Json {
+impl TurnOutcome {
+    /// The final status, derived from [`result`](Self::result).
+    pub fn status(&self) -> TurnStatus {
+        match &self.result {
+            Ok(_) => TurnStatus::Succeeded,
+            Err(error) => match error.kind.as_str() {
+                "cancelled" => TurnStatus::Cancelled,
+                "turn_timeout" => TurnStatus::TimedOut,
+                "budget" => TurnStatus::BudgetExceeded,
+                _ => TurnStatus::Failed,
+            },
+        }
+    }
+}
+
+/// Formats a settled host request as a tool result for the model.
+fn host_request_result(record: &HostRequestRecord) -> Json {
     let mut result = json!({
         "request_id": record.request_id,
         "capability_id": record.capability_id,
@@ -608,7 +620,9 @@ pub enum TurnStep {
 /// The host's handle to one running turn, used to wait for, poll, and cancel it.
 ///
 /// Dropping the handle cancels the turn. Keep it alive until the turn is done if the turn should
-/// keep running.
+/// keep running. A turn that ends without succeeding still yields a [`TurnOutcome`] whose
+/// [`result`](TurnOutcome::result) is an error; the outer [`RuntimeError`] means no outcome was
+/// produced.
 pub struct TurnHandle {
     pub turn_id: String,
     cancellation: Cancellation,
@@ -1091,32 +1105,23 @@ impl TurnRunner {
         // Contain provider panics without leaving a session permanently busy.
         let result = guarded_future(self.drive()).await;
         self.pair_abandoned_calls();
-        self.record.error = result.as_ref().err().cloned();
-        self.record.status = match &result {
-            Ok(_) => TurnStatus::Succeeded,
-            Err(error) => match error.kind.as_str() {
-                "cancelled" => TurnStatus::Cancelled,
-                "turn_timeout" => TurnStatus::TimedOut,
-                "budget" => TurnStatus::BudgetExceeded,
-                _ => TurnStatus::Failed,
-            },
+        let outcome = TurnOutcome {
+            turn_id: self.record.turn_id.clone(),
+            result,
+            model_calls: self.record.model_calls,
+            actions: self.record.actions,
+            repairs: self.record.repairs,
+            usage: self.record.usage.clone(),
         };
+        self.record.error = outcome.result.as_ref().err().cloned();
+        self.record.status = outcome.status();
         self.sync_conversation();
         if let Ok(mut sessions) = self.agents.sessions.lock()
             && let Some(session) = sessions.get_mut(&self.request.session_id)
         {
             session.active.remove(&self.record.turn_id);
         }
-        Ok(TurnOutcome {
-            turn_id: self.record.turn_id,
-            status: self.record.status,
-            text: result.unwrap_or_default(),
-            error: self.record.error,
-            model_calls: self.record.model_calls,
-            actions: self.record.actions,
-            repairs: self.record.repairs,
-            usage: self.record.usage,
-        })
+        Ok(outcome)
     }
 
     /// Ensures any tool calls appended to the transcript before an early exit receive an error
@@ -1458,7 +1463,7 @@ impl TurnRunner {
         self.current_action().request_id = Some(handle.key.request_id.clone());
         self.update_action(RequestStatus::Published.as_str(), None);
         if let Some(record) = self.settled(&handle, self.deadline).await {
-            return Ok(request_result(&record));
+            return Ok(host_request_result(&record));
         }
         // `settled` gave up without a record, so work out why. Shutdown outranks a turn
         // cancellation, which outranks the deadline.
@@ -1492,7 +1497,7 @@ impl TurnRunner {
         &self,
         handle: &RequestHandle,
         deadline: Instant,
-    ) -> Option<RequestRecord> {
+    ) -> Option<HostRequestRecord> {
         let mut deadline_sleep = Sleep::new(self.agents.clock.clone(), deadline);
         std::future::poll_fn(move |cx: &mut Context<'_>| {
             if let Poll::Ready(record) = handle.poll_settled(cx) {
@@ -1512,7 +1517,7 @@ impl TurnRunner {
         &self,
         handle: &RequestHandle,
         deadline: Option<Instant>,
-    ) -> Option<RequestRecord> {
+    ) -> Option<HostRequestRecord> {
         let mut cancelled = self.cancellation.cancelled();
         let mut deadline_sleep = deadline.map(|d| Sleep::new(self.agents.clock.clone(), d));
         std::future::poll_fn(move |cx: &mut Context<'_>| {
@@ -1838,7 +1843,7 @@ fn apply_manage_context(
     ))
 }
 
-fn request_summary(record: &RequestRecord) -> Json {
+fn request_summary(record: &HostRequestRecord) -> Json {
     json!({
         "request_id": record.request_id,
         "capability_id": record.capability_id,
