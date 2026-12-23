@@ -1,10 +1,13 @@
 # Workflow run
 
-The desktop application evaluates a workflow on the engine's worker thread, never on the UI thread. A run can start from the toolbar or from the agent's `workflow.run` capability; both go through the same workbench. The agent's request is the one host operation that does not finish instantly, so the dispatcher answers it in two steps.
+These diagrams cover the native app build. It evaluates workflows on a worker thread. A run started
+from the toolbar uses the same workbench as the agent's `workflow.run` capability, but only the
+agent's run goes through the dispatcher. The browser build has no agent dispatcher and evaluates
+workflows on the UI thread, stepping live runs from the workbench's poll.
 
 ```mermaid
 sequenceDiagram
-    participant Agent
+    participant Agent as Agent runtime
     participant Dispatcher as Dispatcher (UI thread)
     participant Bench as Workbench (UI thread)
     participant Engine as Engine worker thread
@@ -13,36 +16,52 @@ sequenceDiagram
     Dispatcher->>Bench: state is idle and the workflow has nodes?
     alt Busy, live, or empty
         Dispatcher->>Agent: Rejected (not_applicable) with the reason
-    else Idle
+    else Idle and nonempty
         Dispatcher->>Bench: run_once
-        Bench->>Engine: Snapshot of the workflow and a ticket
-        Dispatcher->>Agent: Responder.accepted and Responder.running
-        Dispatcher->>Dispatcher: Keep the Responder with the ticket
-        loop Every node in topological order
-            Engine->>Engine: Pull the next frame (source) or run the operator
+        Bench->>Engine: Enqueue workflow snapshot with a ticket
+        par UI registers the pending run
+            Bench-->>Dispatcher: Run ticket
+            Dispatcher->>Agent: Report Accepted with run ID, then Running
+            Dispatcher->>Dispatcher: Keep the Responder with the ticket
+        and Worker evaluates independently
+            Engine->>Engine: Evaluate workflow and publish report to the single slot
+            Engine-->>Window: Wake callback after releasing the slot lock
         end
-        Engine->>Bench: Publish the report to the single slot
-        Engine-->>Window: Wake callback, outside any lock
-        Window->>Bench: poll collects the report
+        Window->>Bench: poll
+        Bench->>Engine: Take newest report
+        Engine-->>Bench: Report with run ticket
         Window->>Dispatcher: complete_run
-        Dispatcher->>Agent: Responder.completed with per-node status, size, and statistics
+        Dispatcher->>Dispatcher: Match report ticket to pending run
+        Dispatcher->>Agent: Report Completed with the run summary
     end
-    Note over Engine,Bench: A live run publishes the newest report in the same slot, so an older report that nobody collected is replaced, but a requested run keeps its ticket
-    Note over Agent,Dispatcher: A cancellation request does not stop the engine, so the request completes when the run does
 ```
+
+The summary includes per-node status and timing, plus image dimensions and statistics where
+available. Live reports can replace uncollected reports in the same slot. If a live report
+replaces a requested run's report, it inherits that report's ticket.
+
+The dispatcher ignores `CancelRequested` because an in-flight evaluation cannot be interrupted.
+It still reports completion when the matching report is collected. If the workbench is replaced
+while the request is pending, the dispatcher reports `Failed` with `workflow_replaced` instead.
 
 ## Live mode and edits
 
-While a live run is active, the workbench forwards each edit to the engine at the next frame, and the engine swaps the workflow in before its next evaluation. A source whose parameters did not change keeps its position in the stream; a changed source restarts its sequence.
+Each UI poll sends the latest revision if live mode is active and the workflow has changed.
+The worker drains pending updates before starting another evaluation, so intermediate revisions
+may be skipped. A source keeps its stream position if its node, operator, and parameters are
+unchanged. A changed source reopens when it is next evaluated.
 
 ```mermaid
 sequenceDiagram
     participant UI as Canvas, inspector, or dispatcher
     participant Bench as Workbench
     participant Engine as Engine worker thread
-    UI->>Bench: Edit the workflow (revision increases)
-    Bench->>Bench: poll sees a newer revision than the one sent
-    Bench->>Engine: update with a fresh snapshot
-    Engine->>Engine: Next evaluation uses the new graph and reopens changed sources
-    Engine->>Bench: Publish the report, and the workbench marks it fresh
+    UI->>Bench: Edit the workflow (revision changes)
+    Bench->>Bench: On poll, compare current and last-sent revisions
+    Bench->>Engine: Send latest snapshot if live and changed
+    Engine->>Engine: Apply queued updates before the next evaluation
+    Engine->>Engine: Evaluate latest snapshot and publish report with its revision
+    Bench->>Engine: Take newest report on poll
+    Engine-->>Bench: Report
+    Bench->>Bench: Report is fresh only if its revision matches the current workflow
 ```

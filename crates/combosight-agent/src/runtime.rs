@@ -210,7 +210,7 @@ impl Runtime {
         self.broker.report(key, report)
     }
 
-    /// Returns a snapshot of the session's live conversation (turns, messages, and action cards),
+    /// Returns a snapshot of the session's live conversation (turns, messages, and tool calls),
     /// or `None` if the session is unknown or was closed.
     pub fn conversation(&self, session_id: &str) -> Option<Conversation> {
         self.agents.conversation(session_id)
@@ -219,9 +219,8 @@ impl Runtime {
     /// Creates an independent in-memory session and returns its generated ID.
     ///
     /// A runtime hosts any number of sessions. Each has its own provider, limits, history, and
-    /// turns, and none can see another's. Fails with [`RuntimeError::Agent`] if the configuration
-    /// is invalid (blank model, zero limits or timeouts, or a catalogue whose tool names
-    /// collide), and [`RuntimeError::Closed`] after shutdown.
+    /// turns, and none can see another's. Fails with [`RuntimeError::Agent`] if the session
+    /// configuration is invalid, and [`RuntimeError::Closed`] after shutdown.
     pub fn create_session(&self, config: SessionConfig) -> Result<String, RuntimeError> {
         self.agents.open_session(config)
     }
@@ -230,10 +229,9 @@ impl Runtime {
     /// Turns of the same or different sessions run concurrently. Cancel an individual turn
     /// through [`TurnHandle::cancel`] or by dropping its handle.
     ///
-    /// The turn uses the catalogue current at this call. Fails with [`RuntimeError::Agent`] if the
-    /// message is blank, the catalogue's tool names collide, the session is unknown or closed, or
-    /// `max_concurrent_turns` turns are already running (the turn is refused, not queued); and
-    /// with [`RuntimeError::Closed`] after shutdown.
+    /// Fails with [`RuntimeError::Agent`] if the message is blank, the session is unknown or
+    /// closed, or `max_concurrent_turns` turns are already running (the turn is refused, not
+    /// queued). Fails with [`RuntimeError::Closed`] after shutdown.
     pub fn start_turn(&self, request: TurnRequest) -> Result<TurnHandle, RuntimeError> {
         self.agents.start(request)
     }

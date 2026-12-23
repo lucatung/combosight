@@ -67,4 +67,4 @@ With the agent:
 
 ## Documentation
 
-- **[Sequence Diagrams](docs/diagrams/README.md)** — Visual walkthroughs of host requests, agent turns, workflow runs, and event resynchronization.
+- **[Sequence Diagrams](docs/diagrams/README.md)** — Visual walkthroughs of host requests, agent turns, and desktop workflow runs.
