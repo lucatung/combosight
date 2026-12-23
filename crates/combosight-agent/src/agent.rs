@@ -891,8 +891,7 @@ impl AgentEngine {
         let session_config = state.config.clone();
         let transcript = state.transcript.clone();
         let conversation = state.conversation.clone();
-        // Registered before the task exists so cancel_session and close_session see the turn
-        // from the moment it is admitted.
+
         state.active.insert(
             turn_id.clone(),
             ActiveTurn {
@@ -937,28 +936,29 @@ impl AgentEngine {
             consecutive_repairs: 0,
         };
         let worker_slot = slot.clone();
-        // The turn runs as a task on the internal executor; panics are caught per poll so one
-        // broken turn cannot take a worker down.
         let spawned = self.executor.spawn(async move {
             let mut turn = Box::pin(runner.run());
-            let mut guarded = std::future::poll_fn(move |cx| {
-                catch_unwind(AssertUnwindSafe(|| turn.as_mut().poll(cx))).unwrap_or_else(|_| {
-                    Poll::Ready(Err(RuntimeError::Agent("agent turn panicked".into())))
-                })
-            });
-            let result = (&mut guarded).await;
+            let result = std::future::poll_fn(move |cx| {
+                let polled = catch_unwind(AssertUnwindSafe(|| turn.as_mut().poll(cx)));
+                match polled {
+                    Ok(poll) => poll,
+                    Err(_) => Poll::Ready(Err(RuntimeError::Agent("agent turn panicked".into()))),
+                }
+            })
+            .await;
             worker_slot.set(result.map(Arc::new).map_err(|error| error.to_string()));
         });
-        if spawned.is_err() {
-            // The executor shut down after admission, so the turn will never run.
-            if let Ok(mut sessions) = self.sessions.lock()
-                && let Some(session) = sessions.get_mut(&session_id)
-            {
-                session.active.remove(&turn_id);
+        match spawned {
+            Ok(_) => Ok(TurnHandle::new(turn_id, cancellation, slot)),
+            Err(_) => {
+                if let Ok(mut sessions) = self.sessions.lock()
+                    && let Some(session) = sessions.get_mut(&session_id)
+                {
+                    session.active.remove(&turn_id);
+                }
+                Err(RuntimeError::Closed)
             }
-            return Err(RuntimeError::Closed);
         }
-        Ok(TurnHandle::new(turn_id, cancellation, slot))
     }
 
     pub fn cancel_session(&self, id: &str) -> Result<(), RuntimeError> {
