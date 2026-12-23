@@ -316,8 +316,8 @@ fn host_request_result(record: &HostRequestRecord) -> Json {
                 json!({"kind": "cancelled", "message": "the host cancelled the request"});
         }
         _ => {
-            // Rejected, failed, and indeterminate requests usually carry the host's error; fall
-            // back to the bare status so the model always gets an error for a non-completed one.
+            // Use the host's error if available; otherwise, report the status as an error
+            // so the model knows the request did not complete.
             result["error"] = json!(record.error.clone().unwrap_or_else(|| {
                 crate::broker::HostError::new(
                     record.status.as_str(),
@@ -343,23 +343,23 @@ fn bounded_summary(value: &Json) -> Json {
 /// The native tools offered to the model for one capability catalogue, plus the mapping back
 /// from tool names to capability IDs.
 ///
-/// The mapping is kept rather than reversed by string replacement: a capability ID may itself
-/// contain `__`, so a valid tool name does not always identify exactly one capability.
+/// Host capability IDs use dots, but the model-facing tool names replace them with `__`:
+/// `user.get_profile` becomes `user__get_profile`.
 pub struct ToolCatalogue {
-    /// One definition per capability followed by the built-in discovery tools.
+    /// One definition per capability followed by the built-in agent tools.
     pub definitions: Vec<ToolDefinition>,
     capabilities: BTreeMap<String, String>,
 }
 
 impl ToolCatalogue {
-    /// Builds the tool set for `catalogue`.
-    ///
-    /// Fails if two capabilities map to the same tool name or one collides with a built-in tool
-    /// name (`list_pending_requests`, `describe_capability`, `manage_context`).
     pub fn new(catalogue: &Catalogue) -> Result<Self, RuntimeError> {
         let mut capabilities = BTreeMap::new();
         let mut definitions = vec![];
+
+        // Tools for host-provided capabilities
         for descriptor in catalogue.descriptors() {
+            // The OpenAI Responses API forbids dots in function names; use `__` for namespacing.
+            // Example: `user.get_profile` becomes `user__get_profile`.
             let name = descriptor.id.replace('.', "__");
             if capabilities
                 .insert(name.clone(), descriptor.id.clone())
@@ -373,6 +373,8 @@ impl ToolCatalogue {
                 parameters: descriptor.input_schema.clone(),
             });
         }
+
+        // Built-in agent tools
         for (name, description, properties, required) in [
             (
                 "list_pending_requests",
@@ -416,13 +418,11 @@ impl ToolCatalogue {
         })
     }
 
-    /// Returns the capability a tool name stands for, or `None` for built-in and unknown tools.
+    /// Maps a model-facing tool name back to the original host capability ID.
     pub fn capability_id(&self, tool_name: &str) -> Option<&str> {
         self.capabilities.get(tool_name).map(String::as_str)
     }
 }
-
-// Turn completion slot and the handle hosts use to follow and cancel a running turn.
 
 struct TurnSlotState {
     outcome: Option<Result<Arc<TurnOutcome>, String>>,
