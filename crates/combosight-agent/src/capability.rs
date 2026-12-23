@@ -247,41 +247,6 @@ impl Catalogue {
     }
 }
 
-/// The catalogue current at some moment, with a version that increases on every replacement.
-#[derive(Clone, Default)]
-pub struct CatalogueSnapshot {
-    /// Starts at 0 for the initial empty catalogue and increases by one on each replacement.
-    pub version: u64,
-    pub catalogue: Arc<Catalogue>,
-}
-
-/// The catalogue shared by the runtime and agent. Readers take a cheap snapshot and
-/// keep it, so a replacement never changes a turn that already started. Poisoning is ignored
-/// because the guarded value is only ever swapped whole.
-#[derive(Clone, Default)]
-pub(crate) struct SharedCatalogue {
-    current: Arc<std::sync::RwLock<CatalogueSnapshot>>,
-}
-
-impl SharedCatalogue {
-    pub fn snapshot(&self) -> CatalogueSnapshot {
-        match self.current.read() {
-            Ok(current) => current.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    pub fn replace(&self, catalogue: Catalogue) -> u64 {
-        let mut current = match self.current.write() {
-            Ok(current) => current,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        current.version = current.version.saturating_add(1);
-        current.catalogue = Arc::new(catalogue);
-        current.version
-    }
-}
-
 // IDs become tool names with each `.` mapped to `__`, so segments are limited to characters that
 // providers accept in tool names.
 fn valid_id(id: &str) -> bool {

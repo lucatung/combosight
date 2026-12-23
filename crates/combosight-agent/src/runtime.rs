@@ -1,16 +1,19 @@
-//! The host-facing [`Runtime`]: capability registration, the request protocol, and agent sessions.
+//! The host-facing [`Runtime`]: the capability catalogue, the request protocol, and agent sessions.
 //!
-//! A runtime owns the capability catalogue, the host event queue, the open sessions, and the
-//! executor that all sessions share. Dropping a runtime signals cancellation without waiting,
-//! so it is safe on a UI thread; [`Runtime::shutdown`] waits for turns to finish.
+//! A runtime owns the capability catalogue, which is fixed when the runtime is built, the host
+//! event queue, the open sessions, and the executor that all sessions share. Dropping a runtime
+//! signals cancellation without waiting, so it is safe on a UI thread; [`Runtime::shutdown`]
+//! waits for turns to finish.
 
 use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use crate::agent::{AgentEngine, Conversation, SessionConfig, TurnHandle, TurnRequest};
+use crate::agent::{
+    AgentEngine, Conversation, SessionConfig, ToolCatalogue, TurnHandle, TurnRequest,
+};
 use crate::broker::{Broker, CancelReason, HostReport, ReportError, RequestKey, RequestLimits};
-use crate::capability::{Catalogue, CatalogueSnapshot, SharedCatalogue};
+use crate::capability::Catalogue;
 use crate::model::ProviderStatus;
 use crate::queue::HostEventQueue;
 use crate::time::{Clock, SystemClock};
@@ -38,22 +41,30 @@ impl Default for RuntimeConfig {
     }
 }
 
-/// Builder for injecting a custom [`Clock`] or an existing Tokio runtime handle while keeping
-/// [`Runtime`] a concrete handle.
+/// Builder for supplying the capability catalogue and injecting a custom [`Clock`] or an existing
+/// Tokio runtime handle while keeping [`Runtime`] a concrete handle.
 pub struct RuntimeBuilder {
     config: RuntimeConfig,
+    capabilities: Catalogue,
     clock: Option<Arc<dyn Clock>>,
     tokio_handle: Option<tokio::runtime::Handle>,
 }
 
 impl RuntimeBuilder {
-    /// Starts a builder with the given configuration and the system clock.
+    /// Starts a builder with the given configuration, no capabilities, and the system clock.
     pub fn new(config: RuntimeConfig) -> Self {
         Self {
             config,
+            capabilities: Catalogue::new(),
             clock: None,
             tokio_handle: None,
         }
+    }
+
+    /// Exposes `catalogue` to every session. The catalogue is fixed for the runtime's lifetime.
+    pub fn with_capabilities(mut self, catalogue: Catalogue) -> Self {
+        self.capabilities = catalogue;
+        self
     }
 
     /// Uses `clock` for timestamps, deadlines, and timeouts instead of the system clock, so
@@ -75,8 +86,9 @@ impl RuntimeBuilder {
     /// Validates the configuration, starts the agent runtime unless a Tokio handle is injected,
     /// and returns the runtime.
     ///
-    /// Fails with [`RuntimeError::InvalidConfig`] if any request limit is zero, or if the worker
-    /// thread count is zero and no Tokio handle is injected.
+    /// Fails with [`RuntimeError::InvalidConfig`] if any request limit is zero, if the worker
+    /// thread count is zero and no Tokio handle is injected, or if two capabilities map to the
+    /// same tool name or a capability takes a built-in tool's name.
     pub fn build(self) -> Result<Runtime, RuntimeError> {
         let limits = &self.config.request_limits;
         if limits.max_input_bytes == 0
@@ -93,6 +105,7 @@ impl RuntimeBuilder {
                 "worker_threads must be positive".into(),
             ));
         }
+        let tools = ToolCatalogue::new(&self.capabilities)?;
         let executor = Arc::new(match self.tokio_handle {
             Some(handle) => Executor::with_handle(handle),
             None => Executor::start(self.config.worker_threads),
@@ -100,16 +113,15 @@ impl RuntimeBuilder {
         let clock = self.clock.unwrap_or_else(|| {
             Arc::new(SystemClock::with_handle(executor.handle().clone())) as Arc<dyn Clock>
         });
-        let capabilities = SharedCatalogue::default();
         let broker = Broker::with_clock(self.config.request_limits, clock.clone());
         let agents = AgentEngine::new(
             broker.clone(),
-            capabilities.clone(),
+            self.capabilities,
+            tools,
             clock,
             executor.clone(),
         );
         Ok(Runtime {
-            capabilities,
             broker,
             agents,
             executor,
@@ -150,7 +162,6 @@ impl std::error::Error for RuntimeError {}
 /// All methods are synchronous and take `&self`, so a runtime can be shared between threads.
 /// Methods that can block say so; the rest return after short in-memory work.
 pub struct Runtime {
-    capabilities: SharedCatalogue,
     broker: Broker,
     agents: AgentEngine,
     executor: Arc<Executor>,
@@ -165,21 +176,14 @@ impl Runtime {
         RuntimeBuilder::new(config).build()
     }
 
-    /// Starts a [`RuntimeBuilder`], for example to inject a clock.
+    /// Starts a [`RuntimeBuilder`], for example to supply capabilities or inject a clock.
     pub fn builder(config: RuntimeConfig) -> RuntimeBuilder {
         RuntimeBuilder::new(config)
     }
 
-    /// Replaces the exposed capabilities and returns the new catalogue version, which increases
-    /// by one on every call. Turns already running keep the catalogue they started with; turns
-    /// started afterwards use the new one. Never blocks.
-    pub fn set_capabilities(&self, catalogue: Catalogue) -> u64 {
-        self.capabilities.replace(catalogue)
-    }
-
-    /// The current catalogue together with its version.
-    pub fn capabilities(&self) -> CatalogueSnapshot {
-        self.capabilities.snapshot()
+    /// The capabilities exposed to every session, fixed when the runtime was built.
+    pub fn capabilities(&self) -> &Catalogue {
+        self.agents.catalogue()
     }
 
     /// Returns the queue on which the host receives requests and cancellation signals. Every call

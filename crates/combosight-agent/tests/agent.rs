@@ -732,61 +732,6 @@ fn tool_catalogue_maps_names_deterministically_and_rejects_collisions() {
 }
 
 #[test]
-fn replaced_catalogues_apply_to_the_next_turn() {
-    let (runtime, _) = app();
-    let provider = Arc::new(ScriptedProvider::new([reply("one"), reply("two")]));
-    let session_id = create_session(&runtime, config(provider.clone()));
-    run_turn(&runtime, &session_id, "a");
-    let version = runtime.set_capabilities(catalogue(&["test.echo", "test.other"]));
-    assert_eq!(runtime.capabilities().version, version);
-    run_turn(&runtime, &session_id, "b");
-    let requests = provider.requests().unwrap();
-    assert!(!tool_names(&requests[0]).contains(&"test__other".to_owned()));
-    assert!(tool_names(&requests[1]).contains(&"test__other".to_owned()));
-    assert_eq!(runtime.capabilities().catalogue.descriptors().count(), 2);
-}
-
-#[test]
-fn a_running_turn_keeps_its_catalogue_when_capabilities_are_replaced() {
-    let runtime = common::runtime();
-    let provider = Arc::new(ScriptedProvider::new([
-        action("1", "test__echo", json!({"text": "a"})),
-        action("2", "test__echo", json!({"text": "b"})),
-        reply("done"),
-        reply("next"),
-    ]));
-    let session_id = create_session(&runtime, config(provider.clone()));
-    let handle = runtime.start_turn(turn(&session_id, "echo")).unwrap();
-    for index in 0..2 {
-        let request = next_request(&runtime);
-        if index == 0 {
-            runtime.set_capabilities(catalogue(&["test.other"]));
-        }
-        assert_eq!(request.capability_id, "test.echo");
-        runtime
-            .report(
-                &request.key(),
-                HostReport::Completed {
-                    output: json!({"text": request.input["text"]}),
-                },
-            )
-            .unwrap();
-    }
-    let outcome = outcome_within(&handle).unwrap();
-    assert_eq!(outcome.status(), TurnStatus::Succeeded);
-    assert_eq!(outcome.actions, 2);
-    run_turn(&runtime, &session_id, "again");
-
-    let requests = provider.requests().unwrap();
-    for request in &requests[..3] {
-        assert!(tool_names(request).contains(&"test__echo".to_owned()));
-        assert!(!tool_names(request).contains(&"test__other".to_owned()));
-    }
-    assert!(tool_names(&requests[3]).contains(&"test__other".to_owned()));
-    assert!(!tool_names(&requests[3]).contains(&"test__echo".to_owned()));
-}
-
-#[test]
 fn transcript_carries_turns_verbatim_and_model_can_manage_context() {
     let (runtime, _) = app();
     let big_payload = "x".repeat(600);

@@ -26,7 +26,7 @@ use crate::broker::{
     RequestStatus,
 };
 use crate::cancellation::{Cancellation, WaitCancelled};
-use crate::capability::{Catalogue, SharedCatalogue};
+use crate::capability::Catalogue;
 use crate::model::{
     GenerationSettings, InputItem, ModelError, ModelErrorKind, ModelEvent, ModelProvider,
     ModelRequest, ModelResponse, ToolCall, ToolDefinition, Usage,
@@ -365,7 +365,9 @@ impl ToolCatalogue {
                 .insert(name.clone(), descriptor.id.clone())
                 .is_some()
             {
-                return Err(RuntimeError::Agent(format!("ambiguous tool name: {name}")));
+                return Err(RuntimeError::InvalidConfig(format!(
+                    "ambiguous tool name: {name}"
+                )));
             }
             definitions.push(ToolDefinition {
                 name,
@@ -405,7 +407,9 @@ impl ToolCatalogue {
             ),
         ] {
             if capabilities.contains_key(name) {
-                return Err(RuntimeError::Agent(format!("reserved tool name: {name}")));
+                return Err(RuntimeError::InvalidConfig(format!(
+                    "reserved tool name: {name}"
+                )));
             }
             definitions.push(ToolDefinition {
                 name: name.into(), description: description.into(),
@@ -765,7 +769,9 @@ struct Session {
 #[derive(Clone)]
 pub(crate) struct AgentEngine {
     broker: Broker,
-    capabilities: SharedCatalogue,
+    catalogue: Arc<Catalogue>,
+    /// The model-facing tools for `catalogue`, built once with the runtime.
+    tools: Arc<ToolCatalogue>,
     clock: Arc<dyn Clock>,
     executor: Arc<Executor>,
     /// The open sessions. This lock guards admission and each session's set of active turns; do
@@ -778,13 +784,15 @@ pub(crate) struct AgentEngine {
 impl AgentEngine {
     pub fn new(
         broker: Broker,
-        capabilities: SharedCatalogue,
+        catalogue: Catalogue,
+        tools: ToolCatalogue,
         clock: Arc<dyn Clock>,
         executor: Arc<Executor>,
     ) -> Self {
         Self {
             broker,
-            capabilities,
+            catalogue: Arc::new(catalogue),
+            tools: Arc::new(tools),
             clock,
             executor,
             sessions: Arc::default(),
@@ -819,8 +827,11 @@ impl AgentEngine {
         {
             return Err(RuntimeError::Agent("invalid session configuration".into()));
         }
-        ToolCatalogue::new(&self.capabilities.snapshot().catalogue)?;
         Ok(())
+    }
+
+    pub fn catalogue(&self) -> &Catalogue {
+        &self.catalogue
     }
 
     pub fn open_session(&self, config: SessionConfig) -> Result<String, RuntimeError> {
@@ -863,9 +874,8 @@ impl AgentEngine {
         if request.text.trim().is_empty() {
             return Err(RuntimeError::Agent("user message must not be empty".into()));
         }
-        let catalogue_snapshot = self.capabilities.snapshot();
-        let catalogue = catalogue_snapshot.catalogue;
-        let tools = Arc::new(ToolCatalogue::new(&catalogue)?);
+        let catalogue = self.catalogue.clone();
+        let tools = self.tools.clone();
         let mut sessions = self
             .sessions
             .lock()

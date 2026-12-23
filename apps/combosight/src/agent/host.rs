@@ -125,12 +125,12 @@ fn build_runtime(
 ) -> Result<Arc<Runtime>, String> {
     let runtime = Arc::new(
         Runtime::builder(RuntimeConfig::default())
+            .with_capabilities(
+                crate::agent::capabilities::catalogue().map_err(|error| error.to_string())?,
+            )
             .with_tokio_handle(executor.clone())
             .build()
             .map_err(|error| error.to_string())?,
-    );
-    runtime.set_capabilities(
-        crate::agent::capabilities::catalogue().map_err(|error| error.to_string())?,
     );
     let wake = wake.clone();
     runtime

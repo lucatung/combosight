@@ -134,13 +134,14 @@ fn turns_in_different_sessions_run_at_the_same_time_on_a_worker_pool() {
 fn turns_in_different_sessions_run_at_the_same_time(worker_threads: usize) {
     const SESSIONS: usize = 6;
     let runtime = Arc::new(
-        Runtime::new(RuntimeConfig {
+        Runtime::builder(RuntimeConfig {
             worker_threads,
             ..RuntimeConfig::default()
         })
+        .with_capabilities(common::catalogue(&["test.echo"]))
+        .build()
         .unwrap(),
     );
-    runtime.set_capabilities(common::catalogue(&["test.echo"]));
     let log = common::spawn_echo_host(&runtime);
     let sessions: Vec<_> = (0..SESSIONS)
         .map(|_| {
@@ -217,16 +218,17 @@ fn closing_one_session_leaves_the_others_running() {
 #[test]
 fn settled_request_retention_is_tracked_per_session() {
     let runtime = Arc::new(
-        Runtime::new(RuntimeConfig {
+        Runtime::builder(RuntimeConfig {
             request_limits: RequestLimits {
                 recent_per_session: 1,
                 ..RequestLimits::default()
             },
             ..RuntimeConfig::default()
         })
+        .with_capabilities(common::catalogue(&["test.echo"]))
+        .build()
         .unwrap(),
     );
-    runtime.set_capabilities(common::catalogue(&["test.echo"]));
     let _log = common::spawn_echo_host(&runtime);
     let create = || {
         runtime

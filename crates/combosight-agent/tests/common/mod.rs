@@ -143,9 +143,12 @@ impl HostLog {
 
 /// A runtime with `test.echo` registered and no host consuming its queue.
 pub fn runtime() -> Arc<Runtime> {
-    let runtime = Arc::new(Runtime::new(RuntimeConfig::default()).unwrap());
-    runtime.set_capabilities(catalogue(&["test.echo"]));
-    runtime
+    Arc::new(
+        Runtime::builder(RuntimeConfig::default())
+            .with_capabilities(catalogue(&["test.echo"]))
+            .build()
+            .unwrap(),
+    )
 }
 
 /// A runtime with `test.echo` registered and an echo host consuming its queue.

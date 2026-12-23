@@ -12,7 +12,7 @@ use combosight_agent::broker::{
 };
 use combosight_agent::model::{Script, ScriptedProvider};
 use combosight_agent::queue::{HostEvent, HostEventQueue};
-use combosight_agent::runtime::{Runtime, RuntimeConfig};
+use combosight_agent::runtime::{Runtime, RuntimeConfig, RuntimeError};
 use serde_json::json;
 
 use common::{
@@ -239,6 +239,11 @@ fn runtime_configuration_is_validated() {
         ..RuntimeConfig::default()
     };
     assert!(Runtime::new(config).is_err());
+
+    let conflicting = Runtime::builder(RuntimeConfig::default())
+        .with_capabilities(catalogue(&["a.b__c", "a__b.c"]))
+        .build();
+    assert!(matches!(conflicting, Err(RuntimeError::InvalidConfig(_))));
 }
 
 /// Starts a turn whose model proposes one call of `capability` (such as `test.echo`).
@@ -288,16 +293,17 @@ fn refused_reports_are_returned_directly_and_leave_the_request_unchanged() {
 #[test]
 fn an_oversized_completion_fails_the_request_and_returns_the_violation() {
     let runtime = Arc::new(
-        Runtime::new(RuntimeConfig {
+        Runtime::builder(RuntimeConfig {
             request_limits: RequestLimits {
                 max_output_bytes: 16,
                 ..RequestLimits::default()
             },
             ..RuntimeConfig::default()
         })
+        .with_capabilities(catalogue(&["test.echo"]))
+        .build()
         .unwrap(),
     );
-    runtime.set_capabilities(catalogue(&["test.echo"]));
     let session_id = session(&runtime, vec![echo(json!({"text": "hi"})), reply("done")]);
     let queue = runtime.host_event_queue();
     let _handle = runtime.start_turn(turn(&session_id, "go")).unwrap();
