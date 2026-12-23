@@ -778,7 +778,6 @@ impl Broker {
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::Release);
         self.cancel_matching(CancelReason::Shutdown, |_| true);
-        // Closing last lets the host drain the cancel signals queued above before `recv` ends.
         self.inner.queue.close();
     }
 
@@ -1125,7 +1124,6 @@ mod tests {
     use super::*;
     use crate::cancellation::Cancellation;
     use crate::capability::{CapabilityDescriptor, CapabilityErrorKind, Catalogue};
-    use crate::queue::RecvTimeoutError;
     use crate::time::SystemClock;
 
     fn catalogue() -> Arc<Catalogue> {
@@ -1209,7 +1207,7 @@ mod tests {
         assert!(
             matches!(error, PublishError::Invalid(error) if error.kind == CapabilityErrorKind::InvalidInput)
         );
-        assert!(fixture.broker.queue().is_empty());
+        assert!(fixture.broker.queue().try_recv().is_none());
         let small = Fixture::new(RequestLimits {
             max_input_bytes: 8,
             ..RequestLimits::default()
@@ -1399,7 +1397,7 @@ mod tests {
             }) if cancelled == key
         ));
         fixture.broker.cancel(&key, CancelReason::TurnCancelled);
-        assert!(fixture.broker.queue().is_empty());
+        assert!(fixture.broker.queue().try_recv().is_none());
         fixture.report("request_1", HostReport::Cancelled).unwrap();
         assert_eq!(handle.settled().status, RequestStatus::Cancelled);
     }
@@ -1458,20 +1456,17 @@ mod tests {
             Err(PublishError::QueueFull)
         ));
         let queue = fixture.broker.queue();
-        assert!(queue.recv().is_some());
+        assert!(queue.try_recv().is_some());
         fixture.broker.close();
         assert!(matches!(
-            queue.recv(),
+            queue.try_recv(),
             Some(HostEvent::CancelRequested {
                 reason: CancelReason::Shutdown,
                 ..
             })
         ));
-        assert!(queue.recv().is_none());
-        assert_eq!(
-            queue.recv_timeout(Duration::from_millis(10)).unwrap_err(),
-            RecvTimeoutError::Closed
-        );
+        assert!(queue.try_recv().is_none());
+        assert!(queue.is_closed());
         assert!(matches!(
             fixture.broker.publish(publication()),
             Err(PublishError::Closed)
@@ -1493,7 +1488,7 @@ mod tests {
                 .publish(fixture.publication(json!({"color": "red"}), Duration::ZERO)),
             Err(PublishError::TimedOut)
         ));
-        assert!(fixture.broker.queue().is_empty());
+        assert!(fixture.broker.queue().try_recv().is_none());
         assert!(fixture.broker.pending(&fixture.session_id).is_empty());
         fixture.publish();
     }

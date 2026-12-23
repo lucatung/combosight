@@ -17,11 +17,11 @@ sequenceDiagram
         Broker-->>Agent: Publication error (no request reaches the host)
     else Publication accepted
         Broker->>Queue: Enqueue CapabilityRequest
-        Queue-->>Host: Wake waiting receivers
+        Queue-->>Host: Make event available
         opt Wake callback configured
             Broker-->>Host: Invoke callback after releasing locks
         end
-        Host->>Queue: Receive next event
+        Host->>Queue: Poll with try_recv
         Queue-->>Host: CapabilityRequest
         Host->>Host: Check application state, references, and policy
         opt Approval needed
@@ -63,11 +63,11 @@ sequenceDiagram
     Agent->>Broker: Ask to cancel an outstanding request
     Broker->>Broker: Mark CancelRequested and signal the request token
     Broker->>Queue: Push CancelRequested (same queue that delivered the request)
-    Queue-->>Host: Wake waiting receivers
+    Queue-->>Host: Make event available
     opt Wake callback configured
         Broker-->>Host: Invoke callback after releasing locks
     end
-    Host->>Queue: Receive next event
+    Host->>Queue: Poll with try_recv
     Queue-->>Host: CancelRequested
     opt Host can report an outcome
         alt Operation stopped

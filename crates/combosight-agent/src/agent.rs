@@ -14,7 +14,7 @@ use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -31,7 +31,6 @@ use crate::model::{
     GenerationSettings, InputItem, ModelError, ModelErrorKind, ModelEvent, ModelProvider,
     ModelRequest, ModelResponse, ToolCall, ToolDefinition, Usage,
 };
-use crate::queue::{HostEvent, HostEventQueue};
 use crate::runtime::{Executor, RuntimeError};
 use crate::time::{Clock, Sleep};
 use crate::wake::WakerSet;
@@ -430,7 +429,6 @@ impl ToolCatalogue {
 
 struct TurnSlotState {
     outcome: Option<Result<Arc<TurnOutcome>, String>>,
-    waiters: BTreeMap<u64, Box<dyn Fn() + Send>>,
 }
 
 /// Write-once completion cell shared by the turn task and every handle waiting on it.
@@ -444,59 +442,31 @@ struct TurnSlot {
     /// Tasks waiting in [`TurnHandle::poll_outcome`].
     wakers: WakerSet,
     clock: Arc<dyn Clock>,
-    next_waiter: AtomicU64,
-}
-
-struct SettleGuard {
-    slot: Option<Weak<TurnSlot>>,
-    id: u64,
-}
-
-impl Drop for SettleGuard {
-    fn drop(&mut self) {
-        if let Some(slot) = self.slot.take().and_then(|weak| weak.upgrade())
-            && let Ok(mut state) = slot.state.lock()
-        {
-            state.waiters.remove(&self.id);
-        }
-    }
 }
 
 impl TurnSlot {
     fn new(clock: Arc<dyn Clock>) -> Arc<Self> {
         Arc::new(Self {
             finished: AtomicBool::new(false),
-            state: Mutex::new(TurnSlotState {
-                outcome: None,
-                waiters: BTreeMap::new(),
-            }),
+            state: Mutex::new(TurnSlotState { outcome: None }),
             condvar: Condvar::new(),
             wakers: WakerSet::default(),
             clock,
-            next_waiter: AtomicU64::new(1),
         })
     }
 
     fn set(&self, result: Result<Arc<TurnOutcome>, String>) {
-        // Callbacks run after the state lock is released: they take the host queue's lock, and
-        // holding both would impose a lock order on every caller of `on_settle`.
-        let callbacks = {
-            let Ok(mut state) = self.state.lock() else {
-                return;
-            };
-            if state.outcome.is_some() {
-                return;
-            }
-            state.outcome = Some(result);
-            self.finished.store(true, Ordering::Release);
-            let callbacks: Vec<_> = std::mem::take(&mut state.waiters).into_values().collect();
-            self.condvar.notify_all();
-            callbacks
+        let Ok(mut state) = self.state.lock() else {
+            return;
         };
-        self.wakers.wake_all();
-        for callback in callbacks {
-            callback();
+        if state.outcome.is_some() {
+            return;
         }
+        state.outcome = Some(result);
+        self.finished.store(true, Ordering::Release);
+        self.condvar.notify_all();
+        drop(state);
+        self.wakers.wake_all();
     }
 
     fn poll_outcome(&self, cx: &mut Context<'_>) -> Poll<Result<Arc<TurnOutcome>, RuntimeError>> {
@@ -583,39 +553,6 @@ impl TurnSlot {
                 .map_err(|_| RuntimeError::Agent("turn outcome lock poisoned".into()))?;
         }
     }
-
-    /// Runs `callback` once the turn settles, or immediately if it already has. Dropping the guard
-    /// unregisters a callback that has not fired yet.
-    fn on_settle(self: &Arc<Self>, callback: impl Fn() + Send + 'static) -> SettleGuard {
-        let immediate = {
-            let Ok(mut state) = self.state.lock() else {
-                // A poisoned lock would never be notified, so wake the waiter right away.
-                callback();
-                return SettleGuard { slot: None, id: 0 };
-            };
-            if state.outcome.is_some() {
-                true
-            } else {
-                let id = self.next_waiter.fetch_add(1, Ordering::Relaxed);
-                state.waiters.insert(id, Box::new(callback));
-                return SettleGuard {
-                    slot: Some(Arc::downgrade(self)),
-                    id,
-                };
-            }
-        };
-        if immediate {
-            callback();
-        }
-        SettleGuard { slot: None, id: 0 }
-    }
-}
-
-/// One step observed while driving a turn and its host queue on a single thread.
-#[derive(Debug)]
-pub enum TurnStep {
-    Host(HostEvent),
-    Finished(Result<Arc<TurnOutcome>, RuntimeError>),
 }
 
 /// The host's handle to one running turn, used to wait for, poll, and cancel it.
@@ -681,53 +618,6 @@ impl TurnHandle {
         timeout: Duration,
     ) -> Result<Option<Arc<TurnOutcome>>, RuntimeError> {
         self.slot.wait_timeout(timeout)
-    }
-
-    /// Blocks until a host event arrives or this turn finishes; queued events take priority.
-    /// Removes events from the shared queue; they may belong to another session.
-    pub fn next_step(&self, queue: &HostEventQueue) -> TurnStep {
-        let notify_queue = queue.clone();
-        // Wake the queue on settlement, including between polling and waiting.
-        let _guard = self.slot.on_settle(move || notify_queue.bump_epoch());
-        loop {
-            let (event, seen_epoch) = queue.poll_or_epoch();
-            if let Some(event) = event {
-                return TurnStep::Host(event);
-            }
-            if let Some(outcome) = self.try_outcome() {
-                return TurnStep::Finished(outcome);
-            }
-            let _ = queue.wait_epoch(seen_epoch, None);
-        }
-    }
-
-    /// Like [`next_step`](Self::next_step), but returns `None` on timeout.
-    pub fn next_step_timeout(&self, queue: &HostEventQueue, timeout: Duration) -> Option<TurnStep> {
-        let Some(deadline) = Instant::now().checked_add(timeout) else {
-            return Some(self.next_step(queue));
-        };
-        let notify_queue = queue.clone();
-        let _guard = self.slot.on_settle(move || notify_queue.bump_epoch());
-        loop {
-            let (event, seen_epoch) = queue.poll_or_epoch();
-            if let Some(event) = event {
-                return Some(TurnStep::Host(event));
-            }
-            if let Some(outcome) = self.try_outcome() {
-                return Some(TurnStep::Finished(outcome));
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return None;
-            }
-            if !queue.wait_epoch(seen_epoch, Some(remaining)) {
-                // Re-check once: an event or the outcome may have arrived as the deadline hit.
-                if let Some(event) = queue.try_recv() {
-                    return Some(TurnStep::Host(event));
-                }
-                return self.try_outcome().map(TurnStep::Finished);
-            }
-        }
     }
 }
 

@@ -3,9 +3,8 @@ mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
-use std::thread::Thread;
 
-use combosight_agent::agent::{TurnHandle, TurnStatus};
+use combosight_agent::agent::TurnStatus;
 use combosight_agent::broker::{
     CancelReason, CapabilityRequest, HostError, HostReport, ReportError, RequestLimits,
     RequestStatus,
@@ -15,9 +14,7 @@ use combosight_agent::queue::{HostEvent, HostEventQueue};
 use combosight_agent::runtime::{Runtime, RuntimeConfig, RuntimeError};
 use serde_json::json;
 
-use common::{
-    WAIT_LIMIT, action, catalogue, config, echo, outcome_within, recv_within, reply, runtime, turn,
-};
+use common::{catalogue, config, echo, outcome_within, recv_within, reply, runtime, turn};
 
 fn session(runtime: &Runtime, scripts: Vec<Script>) -> String {
     runtime
@@ -27,7 +24,7 @@ fn session(runtime: &Runtime, scripts: Vec<Script>) -> String {
 
 fn next_request(queue: &HostEventQueue) -> CapabilityRequest {
     match recv_within(queue) {
-        Some(HostEvent::Request(request)) => *request,
+        HostEvent::Request(request) => *request,
         other => panic!("expected a request, got {other:?}"),
     }
 }
@@ -158,7 +155,7 @@ fn request_keys_keep_runtimes_with_the_same_request_id_apart() {
     );
     assert!(matches!(
         recv_within(&other_queue),
-        Some(HostEvent::CancelRequested { key, reason: CancelReason::TurnCancelled })
+        HostEvent::CancelRequested { key, reason: CancelReason::TurnCancelled }
             if key == second.key()
     ));
     assert!(second.cancellation.is_cancelled());
@@ -192,7 +189,7 @@ fn closing_an_in_memory_session_cancels_its_requests_and_forgets_it() {
     // The session is gone, but the host still needs to hear that it should stop.
     assert!(matches!(
         recv_within(&queue),
-        Some(HostEvent::CancelRequested { key, .. }) if key == request.key()
+        HostEvent::CancelRequested { key, .. } if key == request.key()
     ));
     assert!(queue.try_recv().is_none());
     assert!(runtime.conversation(&session_id).is_none());
@@ -217,10 +214,11 @@ fn shutdown_closes_the_queue_after_signalling_outstanding_work() {
     );
     assert!(matches!(
         recv_within(&queue),
-        Some(HostEvent::CancelRequested { key, reason: CancelReason::Shutdown })
+        HostEvent::CancelRequested { key, reason: CancelReason::Shutdown }
             if key == request.key()
     ));
-    assert!(recv_within(&queue).is_none());
+    assert!(queue.try_recv().is_none());
+    assert!(queue.is_closed());
 }
 
 #[test]
@@ -246,19 +244,6 @@ fn runtime_configuration_is_validated() {
     assert!(matches!(conflicting, Err(RuntimeError::InvalidConfig(_))));
 }
 
-/// Starts a turn whose model proposes one call of `capability` (such as `test.echo`).
-fn start_call(runtime: &Runtime, capability: &str) -> TurnHandle {
-    let tool = capability.replace('.', "__");
-    let session_id = session(
-        runtime,
-        vec![
-            action("call_1", &tool, json!({"text": capability})),
-            reply("done"),
-        ],
-    );
-    runtime.start_turn(turn(&session_id, "go")).unwrap()
-}
-
 #[test]
 fn refused_reports_are_returned_directly_and_leave_the_request_unchanged() {
     let runtime = runtime();
@@ -278,7 +263,10 @@ fn refused_reports_are_returned_directly_and_leave_the_request_unchanged() {
             report: "rejected",
         })
     ));
-    assert!(queue.is_empty(), "a refusal is returned, not queued");
+    assert!(
+        queue.try_recv().is_none(),
+        "a refusal is returned, not queued"
+    );
 
     request
         .responder()
@@ -319,7 +307,10 @@ fn an_oversized_completion_fails_the_request_and_returns_the_violation() {
         runtime.report(&request.key(), HostReport::Running),
         Err(ReportError::AlreadyFinal(RequestStatus::Failed))
     ));
-    assert!(queue.is_empty(), "nothing is bounced back to the queue");
+    assert!(
+        queue.try_recv().is_none(),
+        "nothing is bounced back to the queue"
+    );
 }
 
 #[test]
@@ -344,98 +335,7 @@ fn sequential_reports_apply_in_call_order() {
         runtime.report(&request.key(), HostReport::Running),
         Err(ReportError::AlreadyFinal(RequestStatus::Completed))
     ));
-    assert!(queue.is_empty(), "no refusal expected");
-}
-
-#[test]
-fn a_receiving_thread_forwards_events_into_the_hosts_own_channel() {
-    let runtime = runtime();
-    let queue = runtime.host_event_queue();
-    let (sender, receiver) = mpsc::channel();
-    let forwarder = std::thread::spawn(move || {
-        while let Some(event) = queue.recv() {
-            if sender.send(event).is_err() {
-                break;
-            }
-        }
-    });
-
-    let handle = start_call(&runtime, "test.echo");
-    let Ok(HostEvent::Request(request)) = receiver.recv_timeout(WAIT_LIMIT) else {
-        panic!("the request should arrive on the channel");
-    };
-    request.responder().completed(json!({"text": "x"})).unwrap();
-    assert_eq!(
-        outcome_within(&handle).unwrap().status(),
-        TurnStatus::Succeeded
-    );
-    runtime.shutdown().unwrap();
-    forwarder.join().unwrap();
-    assert!(receiver.recv_timeout(WAIT_LIMIT).is_err());
-}
-
-#[test]
-fn a_dispatcher_thread_ends_when_the_runtime_shuts_down() {
-    let runtime = runtime();
-    let handled = Arc::new(AtomicUsize::new(0));
-    let counter = handled.clone();
-    let queue = runtime.host_event_queue();
-    let dispatcher = std::thread::spawn(move || {
-        while let Some(event) = queue.recv() {
-            if let HostEvent::Request(request) = event {
-                counter.fetch_add(1, Ordering::SeqCst);
-                request
-                    .responder()
-                    .completed(json!({"text": request.input["text"]}))
-                    .unwrap();
-            }
-        }
-    });
-
-    let handle = start_call(&runtime, "test.echo");
-    assert_eq!(
-        outcome_within(&handle).unwrap().status(),
-        TurnStatus::Succeeded
-    );
-    assert_eq!(handled.load(Ordering::SeqCst), 1);
-    runtime.shutdown().unwrap();
-    dispatcher.join().unwrap();
-}
-#[test]
-fn an_async_host_awaits_events_and_answers_through_a_responder() {
-    struct Unpark(Thread);
-    impl Wake for Unpark {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
-        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-        let mut cx = Context::from_waker(&waker);
-        let mut future = std::pin::pin!(future);
-        loop {
-            if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
-                return value;
-            }
-            std::thread::park();
-        }
-    }
-
-    let runtime = runtime();
-    let queue = runtime.host_event_queue();
-    let handle = start_call(&runtime, "test.echo");
-    let event = block_on(std::future::poll_fn(|cx| queue.poll_recv(cx)));
-    let Some(HostEvent::Request(request)) = event else {
-        panic!("expected a request");
-    };
-    request
-        .responder()
-        .completed(json!({"text": "ok"}))
-        .unwrap();
-    assert_eq!(
-        outcome_within(&handle).unwrap().status(),
-        TurnStatus::Succeeded
-    );
+    assert!(queue.try_recv().is_none(), "no refusal expected");
 }
 
 #[test]
@@ -473,7 +373,7 @@ fn a_responder_outlives_the_runtime_but_only_reports_closed() {
     // Shutdown's cancel signal is still delivered, but nothing is bounced back.
     assert!(matches!(
         recv_within(&queue),
-        Some(HostEvent::CancelRequested { key, .. }) if key == request.key()
+        HostEvent::CancelRequested { key, .. } if key == request.key()
     ));
     assert!(queue.try_recv().is_none());
 }

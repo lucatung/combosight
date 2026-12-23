@@ -3,14 +3,14 @@
 // Each test crate uses a different subset of these helpers.
 #![allow(dead_code)]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use combosight_agent::agent::{AgentLimits, SessionConfig, TurnHandle, TurnOutcome, TurnRequest};
 use combosight_agent::broker::{CapabilityRequest, HostError};
 use combosight_agent::capability::{CapabilityDescriptor, Catalogue};
 use combosight_agent::model::{GenerationSettings, ModelProvider, ModelResponse, Script, ToolCall};
-use combosight_agent::queue::{HostEvent, HostEventQueue, RecvTimeoutError};
+use combosight_agent::queue::{HostEvent, HostEventQueue};
 use combosight_agent::runtime::{Runtime, RuntimeConfig, RuntimeError};
 use serde_json::{Value as Json, json};
 
@@ -86,12 +86,15 @@ pub fn outcome_within(handle: &TurnHandle) -> Result<Arc<TurnOutcome>, RuntimeEr
     }
 }
 
-/// Receives the next host event within [`WAIT_LIMIT`].
-pub fn recv_within(queue: &HostEventQueue) -> Option<HostEvent> {
-    match queue.recv_timeout(WAIT_LIMIT) {
-        Ok(event) => Some(event),
-        Err(RecvTimeoutError::Closed) => None,
-        Err(RecvTimeoutError::Timeout) => panic!("host queue receive timed out"),
+/// Polls for the next host event until [`WAIT_LIMIT`] elapses.
+pub fn recv_within(queue: &HostEventQueue) -> HostEvent {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        if let Some(event) = queue.try_recv() {
+            return event;
+        }
+        assert!(Instant::now() < deadline, "host queue receive timed out");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -165,16 +168,28 @@ pub fn spawn_echo_host(runtime: &Runtime) -> HostLog {
     let log = HostLog::default();
     let queue = runtime.host_event_queue();
     let host_log = log.clone();
+    let (wake, woken) = mpsc::channel();
+    queue.set_wake(Some(Arc::new(move || {
+        let _ = wake.send(());
+    })));
     std::thread::spawn(move || {
-        while let Some(event) = queue.recv() {
-            match event {
-                HostEvent::Request(request) => {
-                    host_log.requests.lock().unwrap().push((*request).clone());
-                    handle(*request);
+        loop {
+            if woken.recv().is_err() {
+                break;
+            }
+            while let Some(event) = queue.try_recv() {
+                match event {
+                    HostEvent::Request(request) => {
+                        host_log.requests.lock().unwrap().push((*request).clone());
+                        handle(*request);
+                    }
+                    HostEvent::CancelRequested { key, .. } => {
+                        host_log.cancellations.lock().unwrap().push(key.request_id);
+                    }
                 }
-                HostEvent::CancelRequested { key, .. } => {
-                    host_log.cancellations.lock().unwrap().push(key.request_id);
-                }
+            }
+            if queue.is_closed() {
+                break;
             }
         }
     });

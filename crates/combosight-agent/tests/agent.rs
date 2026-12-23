@@ -32,7 +32,7 @@ fn run_turn(runtime: &Runtime, session_id: &str, text: &str) -> Arc<TurnOutcome>
 
 fn next_request(runtime: &Runtime) -> combosight_agent::broker::CapabilityRequest {
     match recv_within(&runtime.host_event_queue()) {
-        Some(HostEvent::Request(request)) => *request,
+        HostEvent::Request(request) => *request,
         other => panic!("expected a request, got {other:?}"),
     }
 }
@@ -994,9 +994,7 @@ mockall::mock! {
 }
 
 #[test]
-fn next_step_drives_inline_dispatch_with_injected_mock_provider() {
-    use combosight_agent::agent::TurnStep;
-
+fn try_recv_drives_inline_dispatch_with_injected_mock_provider() {
     let runtime = common::runtime();
     let mut mock = MockProvider::new();
     mock.expect_id().return_const("mock-provider".to_string());
@@ -1036,20 +1034,27 @@ fn next_step_drives_inline_dispatch_with_injected_mock_provider() {
     let handle = runtime.start_turn(turn(&session_id, "go")).unwrap();
     let queue = runtime.host_event_queue();
     let mut dispatched = 0usize;
+    let deadline = std::time::Instant::now() + WAIT_LIMIT;
     let outcome = loop {
-        match handle
-            .next_step_timeout(&queue, WAIT_LIMIT)
-            .expect("step within limit")
-        {
-            TurnStep::Host(HostEvent::Request(request)) => {
-                dispatched += 1;
-                request
-                    .responder()
-                    .completed(json!({"text": request.input["text"]}))
-                    .unwrap();
+        if let Some(event) = queue.try_recv() {
+            match event {
+                HostEvent::Request(request) => {
+                    dispatched += 1;
+                    request
+                        .responder()
+                        .completed(json!({"text": request.input["text"]}))
+                        .unwrap();
+                }
+                HostEvent::CancelRequested { .. } => {}
             }
-            TurnStep::Host(HostEvent::CancelRequested { .. }) => {}
-            TurnStep::Finished(outcome) => break outcome.unwrap(),
+        } else if let Some(outcome) = handle.try_outcome() {
+            break outcome.unwrap();
+        } else {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "turn did not finish in time"
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
     };
     assert_eq!(dispatched, 1);
