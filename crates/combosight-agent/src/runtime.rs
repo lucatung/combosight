@@ -222,7 +222,7 @@ impl Runtime {
     /// turns, and none can see another's. Fails with [`RuntimeError::Agent`] if the session
     /// configuration is invalid, and [`RuntimeError::Closed`] after shutdown.
     pub fn create_session(&self, config: SessionConfig) -> Result<String, RuntimeError> {
-        self.agents.open_session(config)
+        self.agents.create_session(config)
     }
 
     /// Starts a turn on the agent executor and returns its handle without waiting for the model.
@@ -233,7 +233,7 @@ impl Runtime {
     /// closed, or `max_concurrent_turns` turns are already running (the turn is refused, not
     /// queued). Fails with [`RuntimeError::Closed`] after shutdown.
     pub fn start_turn(&self, request: TurnRequest) -> Result<TurnHandle, RuntimeError> {
-        self.agents.start(request)
+        self.agents.start_turn(request)
     }
 
     /// Asks the session's provider whether its backend is ready.

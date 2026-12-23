@@ -614,10 +614,7 @@ impl TurnSlot {
 /// One step observed while driving a turn and its host queue on a single thread.
 #[derive(Debug)]
 pub enum TurnStep {
-    /// The next event from the host queue; it has been removed from the queue.
     Host(HostEvent),
-    /// The turn ended. An error means the turn task itself failed (for example a panic or an
-    /// unrecordable result) rather than finishing with a [`TurnStatus`].
     Finished(Result<Arc<TurnOutcome>, RuntimeError>),
 }
 
@@ -686,17 +683,11 @@ impl TurnHandle {
         self.slot.wait_timeout(timeout)
     }
 
-    /// Waits for either the next host queue event or this turn finishing.
-    ///
-    /// Blocks the calling thread and removes the returned event from `queue`, which is normally
-    /// [`Runtime::host_event_queue`](crate::runtime::Runtime::host_event_queue).
-    /// Queued events take priority over a finished turn. A queue serves every session it receives
-    /// requests for, so an event may belong to another session's turn.
+    /// Blocks until a host event arrives or this turn finishes; queued events take priority.
+    /// Removes events from the shared queue; they may belong to another session.
     pub fn next_step(&self, queue: &HostEventQueue) -> TurnStep {
         let notify_queue = queue.clone();
-        // The queue only wakes for its own events, so the turn bumps its epoch when it settles.
-        // Reading the epoch together with the poll means a settle that happens before the wait
-        // starts is still noticed.
+        // Wake the queue on settlement, including between polling and waiting.
         let _guard = self.slot.on_settle(move || notify_queue.bump_epoch());
         loop {
             let (event, seen_epoch) = queue.poll_or_epoch();
@@ -710,9 +701,7 @@ impl TurnHandle {
         }
     }
 
-    /// Waits up to `timeout` for either the next host queue event or this turn finishing.
-    ///
-    /// Returns `None` if neither happened in time. See [`next_step`](Self::next_step).
+    /// Like [`next_step`](Self::next_step), but returns `None` on timeout.
     pub fn next_step_timeout(&self, queue: &HostEventQueue, timeout: Duration) -> Option<TurnStep> {
         let Some(deadline) = Instant::now().checked_add(timeout) else {
             return Some(self.next_step(queue));
@@ -834,7 +823,7 @@ impl AgentEngine {
         &self.catalogue
     }
 
-    pub fn open_session(&self, config: SessionConfig) -> Result<String, RuntimeError> {
+    pub fn create_session(&self, config: SessionConfig) -> Result<String, RuntimeError> {
         let provider_id = config.provider.id();
         self.validate_config(&config, provider_id)?;
         let mut sessions = self
@@ -870,7 +859,7 @@ impl AgentEngine {
         Some(guard.clone())
     }
 
-    pub fn start(&self, request: TurnRequest) -> Result<TurnHandle, RuntimeError> {
+    pub fn start_turn(&self, request: TurnRequest) -> Result<TurnHandle, RuntimeError> {
         if request.text.trim().is_empty() {
             return Err(RuntimeError::Agent("user message must not be empty".into()));
         }
