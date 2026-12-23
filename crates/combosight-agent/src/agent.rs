@@ -766,8 +766,8 @@ pub(crate) struct AgentEngine {
     /// The open sessions. This lock guards admission and each session's set of active turns; do
     /// not hold it while waiting on a turn.
     sessions: Arc<Mutex<BTreeMap<String, Session>>>,
-    /// Set by `cancel_all` at shutdown; once set, no new session or turn is admitted.
-    closed: Cancellation,
+    /// Cancelled at shutdown; all admitted turns are children of this token.
+    shutdown_token: Cancellation,
 }
 
 impl AgentEngine {
@@ -785,7 +785,7 @@ impl AgentEngine {
             clock,
             executor,
             sessions: Arc::default(),
-            closed: Cancellation::new(),
+            shutdown_token: Cancellation::new(),
         }
     }
 
@@ -830,7 +830,7 @@ impl AgentEngine {
             .sessions
             .lock()
             .map_err(|_| RuntimeError::Agent("session lock poisoned".into()))?;
-        if self.closed.is_cancelled() {
+        if self.shutdown_token.is_cancelled() {
             return Err(RuntimeError::Closed);
         }
         let id = format!(
@@ -869,7 +869,7 @@ impl AgentEngine {
             .sessions
             .lock()
             .map_err(|_| RuntimeError::Agent("session lock poisoned".into()))?;
-        if self.closed.is_cancelled() {
+        if self.shutdown_token.is_cancelled() {
             return Err(RuntimeError::Closed);
         }
         let state = sessions
@@ -886,7 +886,7 @@ impl AgentEngine {
         }
         state.last_turn += 1;
         let turn_id = format!("turn_{}", state.last_turn);
-        let cancellation = Cancellation::new();
+        let cancellation = self.shutdown_token.child();
         let slot = TurnSlot::new(self.clock.clone());
         let config = state.config.clone();
         let transcript = state.transcript.clone();
@@ -1002,7 +1002,7 @@ impl AgentEngine {
             .ok_or_else(|| RuntimeError::Agent("session not found".into()))?
             .config
             .clone();
-        if self.closed.is_cancelled() {
+        if self.shutdown_token.is_cancelled() {
             return Err(RuntimeError::Closed);
         }
         // Enter the executor's Tokio context so bundled HTTP providers run on the same runtime
@@ -1045,19 +1045,7 @@ impl AgentEngine {
     }
 
     pub fn cancel_all(&self) {
-        // Set before snapshotting active turns: `start` checks it under the session lock, so no
-        // turn can be admitted after the snapshot below and escape cancellation.
-        self.closed.cancel();
-        let cancellations = self.sessions.lock().ok().map(|sessions| {
-            sessions
-                .values()
-                .flat_map(|session| session.active.values())
-                .map(|active| active.cancellation.clone())
-                .collect::<Vec<_>>()
-        });
-        for cancellation in cancellations.unwrap_or_default() {
-            cancellation.cancel();
-        }
+        self.shutdown_token.cancel();
     }
 
     pub fn shutdown(&self) -> Result<(), RuntimeError> {
