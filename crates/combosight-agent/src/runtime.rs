@@ -221,8 +221,8 @@ impl Runtime {
     /// A runtime hosts any number of sessions. Each has its own provider, limits, history, and
     /// turns, and none can see another's. Fails with [`RuntimeError::Agent`] if the session
     /// configuration is invalid, and [`RuntimeError::Closed`] after shutdown.
-    pub fn create_session(&self, config: SessionConfig) -> Result<String, RuntimeError> {
-        self.agents.create_session(config)
+    pub fn create_session(&self, session_config: SessionConfig) -> Result<String, RuntimeError> {
+        self.agents.create_session(session_config)
     }
 
     /// Starts a turn on the agent executor and returns its handle without waiting for the model.

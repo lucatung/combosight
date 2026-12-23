@@ -789,14 +789,14 @@ impl AgentEngine {
         }
     }
 
-    fn validate_config(
+    fn validate_session_config(
         &self,
-        config: &SessionConfig,
+        session_config: &SessionConfig,
         provider_id: &str,
     ) -> Result<(), RuntimeError> {
-        let limits = &config.limits;
+        let limits = &session_config.limits;
         let now = self.clock.now();
-        if config.model.trim().is_empty()
+        if session_config.model.trim().is_empty()
             || provider_id.trim().is_empty()
             || limits.max_concurrent_turns == 0
             || limits.max_model_calls == 0
@@ -808,11 +808,11 @@ impl AgentEngine {
             || now.checked_add(limits.request_timeout).is_none()
             || now.checked_add(limits.host_request_timeout).is_none()
             || now.checked_add(limits.host_cancellation_timeout).is_none()
-            || config
+            || session_config
                 .generation_settings
                 .temperature
                 .is_some_and(|t| !t.is_finite() || t < 0.0)
-            || config.generation_settings.max_output_tokens == Some(0)
+            || session_config.generation_settings.max_output_tokens == Some(0)
         {
             return Err(RuntimeError::Agent("invalid session configuration".into()));
         }
@@ -823,9 +823,9 @@ impl AgentEngine {
         &self.catalogue
     }
 
-    pub fn create_session(&self, config: SessionConfig) -> Result<String, RuntimeError> {
-        let provider_id = config.provider.id();
-        self.validate_config(&config, provider_id)?;
+    pub fn create_session(&self, session_config: SessionConfig) -> Result<String, RuntimeError> {
+        let provider_id = session_config.provider.id();
+        self.validate_session_config(&session_config, provider_id)?;
         let mut sessions = self
             .sessions
             .lock()
@@ -842,7 +842,7 @@ impl AgentEngine {
         sessions.insert(
             id.clone(),
             Session {
-                config: Arc::new(config),
+                config: Arc::new(session_config),
                 active: BTreeMap::new(),
                 closed: false,
                 last_turn: 0,
@@ -888,7 +888,7 @@ impl AgentEngine {
         let turn_id = format!("turn_{}", state.last_turn);
         let cancellation = self.shutdown_token.child();
         let slot = TurnSlot::new(self.clock.clone());
-        let config = state.config.clone();
+        let session_config = state.config.clone();
         let transcript = state.transcript.clone();
         let conversation = state.conversation.clone();
         // Registered before the task exists so cancel_session and close_session see the turn
@@ -921,12 +921,12 @@ impl AgentEngine {
                 usage: Usage::default(),
                 error: None,
             },
-            deadline: config
+            deadline: session_config
                 .limits
                 .turn_timeout
                 .map(|timeout| self.clock.now() + timeout),
             cancellation: cancellation.clone(),
-            config,
+            session_config,
             catalogue,
             transcript,
             conversation,
@@ -993,7 +993,7 @@ impl AgentEngine {
         &self,
         id: &str,
     ) -> Result<Option<crate::model::ProviderStatus>, RuntimeError> {
-        let config = self
+        let session_config = self
             .sessions
             .lock()
             .map_err(|_| RuntimeError::Agent("session lock poisoned".into()))?
@@ -1008,7 +1008,7 @@ impl AgentEngine {
         // Enter the executor's Tokio context so bundled HTTP providers run on the same runtime
         // as turns and share their connection pool.
         let _guard = self.executor.enter();
-        guarded(|| config.provider.check(&config.model))
+        guarded(|| session_config.provider.check(&session_config.model))
             .map_err(|error| RuntimeError::Agent(error.to_string()))?
             .map_err(|error| RuntimeError::Agent(error.to_string()))
     }
@@ -1068,7 +1068,7 @@ impl AgentEngine {
 /// The state of one turn, owned by the task that drives it.
 struct TurnRunner {
     agents: AgentEngine,
-    config: Arc<SessionConfig>,
+    session_config: Arc<SessionConfig>,
     catalogue: Arc<Catalogue>,
     transcript: Arc<Mutex<Vec<InputItem>>>,
     conversation: Arc<Mutex<Conversation>>,
@@ -1161,7 +1161,7 @@ impl TurnRunner {
     /// are left. The caller is responsible for giving the model the feedback it needs to correct
     /// itself.
     fn repair(&mut self, error: AgentError) -> Result<(), AgentError> {
-        if self.consecutive_repairs >= self.config.limits.max_repairs {
+        if self.consecutive_repairs >= self.session_config.limits.max_repairs {
             return Err(AgentError::new(
                 "budget",
                 format!("repair limit reached: {error}"),
@@ -1197,7 +1197,7 @@ impl TurnRunner {
         self.push_transcript_item(InputItem::user(self.request.text.clone()))?;
         loop {
             self.check()?;
-            if self.record.model_calls >= self.config.limits.max_model_calls {
+            if self.record.model_calls >= self.session_config.limits.max_model_calls {
                 return Err(AgentError::new("budget", "model request limit reached"));
             }
             self.status(TurnStatus::Thinking);
@@ -1320,11 +1320,11 @@ impl TurnRunner {
 
     fn instructions(&self) -> String {
         let mut parts = Vec::new();
-        if !self.config.host_instructions.trim().is_empty() {
-            parts.push(self.config.host_instructions.trim());
+        if !self.session_config.host_instructions.trim().is_empty() {
+            parts.push(self.session_config.host_instructions.trim());
         }
-        if !self.config.session_instructions.trim().is_empty() {
-            parts.push(self.config.session_instructions.trim());
+        if !self.session_config.session_instructions.trim().is_empty() {
+            parts.push(self.session_config.session_instructions.trim());
         }
         parts.push(
             "Each capability is a tool. Calling a tool proposes a request to the host application; \
@@ -1364,11 +1364,11 @@ impl TurnRunner {
             // outlives the turn.
             let timeout = match self.deadline {
                 Some(deadline) => self
-                    .config
+                    .session_config
                     .limits
                     .host_request_timeout
                     .min(deadline.saturating_duration_since(self.agents.clock.now())),
-                None => self.config.limits.host_request_timeout,
+                None => self.session_config.limits.host_request_timeout,
             };
             let handle = self
                 .agents
@@ -1474,7 +1474,7 @@ impl TurnRunner {
         // Cancellation is cooperative: give the host a bounded chance to confirm it. The turn
         // has already stopped waiting, so this wait races only the cancellation deadline.
         let cancellation_deadline =
-            self.agents.clock.now() + self.config.limits.host_cancellation_timeout;
+            self.agents.clock.now() + self.session_config.limits.host_cancellation_timeout;
         let _ = self.settled_before(&handle, cancellation_deadline).await;
         Err(error)
     }
@@ -1541,20 +1541,23 @@ impl TurnRunner {
             let (timeout, turn_limited) = match self.deadline {
                 Some(deadline) => {
                     let remaining_turn = deadline.saturating_duration_since(now);
-                    let turn_limited = remaining_turn <= self.config.limits.request_timeout;
+                    let turn_limited = remaining_turn <= self.session_config.limits.request_timeout;
                     (
-                        self.config.limits.request_timeout.min(remaining_turn),
+                        self.session_config
+                            .limits
+                            .request_timeout
+                            .min(remaining_turn),
                         turn_limited,
                     )
                 }
-                None => (self.config.limits.request_timeout, false),
+                None => (self.session_config.limits.request_timeout, false),
             };
             let request = ModelRequest {
-                model: self.config.model.clone(),
+                model: self.session_config.model.clone(),
                 instructions: instructions.clone(),
                 input: input.clone(),
                 tools: self.tools.definitions.clone(),
-                generation_settings: self.config.generation_settings.clone(),
+                generation_settings: self.session_config.generation_settings.clone(),
                 cancellation: self.cancellation.child(),
                 timeout,
             };
@@ -1588,7 +1591,7 @@ impl TurnRunner {
                     });
                     if retryable
                         && nothing_streamed
-                        && retry_attempt < self.config.limits.max_provider_retries
+                        && retry_attempt < self.session_config.limits.max_provider_retries
                     {
                         let delay = Duration::from_millis(200u64 << retry_attempt.min(4));
                         if self.sleep_retry(delay).await.is_ok() {
@@ -1668,7 +1671,11 @@ impl TurnRunner {
                 .clock
                 .schedule(request_deadline, Box::new(move || timer_cancel.cancel()));
         }
-        let mut stream = self.config.provider.stream(request).map_err(model_error)?;
+        let mut stream = self
+            .session_config
+            .provider
+            .stream(request)
+            .map_err(model_error)?;
         let mut cancelled = self.cancellation.cancelled();
         let mut deadline_sleep = Sleep::new(self.agents.clock.clone(), request_deadline);
         loop {
